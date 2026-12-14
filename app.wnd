@@ -1,0 +1,92 @@
+// Интерактивный TUI-монитор на wind-tui.
+c.import <wind_tui>
+
+func.tui_main() {
+    wind_tui.wtui_init()
+    int.sel = 0
+    int.pct = 35
+    int.accent = 39
+    int.running = 1
+
+    while running == 1 {
+        int.k = wind_tui.wtui_key()
+        if k == 113 || k == 27 { // q / Esc
+            running = 0
+            break
+        } else if k == 1001 { // UP
+            sel = (sel + 2) % 3
+        } else if k == 1002 { // DOWN
+            sel = (sel + 1) % 3
+        } else if k == 1003 { // RIGHT
+            if sel == 2 {
+                if accent == 39 { accent = 46 }
+                else if accent == 46 { accent = 207 }
+                else if accent == 207 { accent = 220 }
+                else { accent = 39 }
+            } else {
+                if pct < 100 { pct = pct + 5 }
+            }
+        } else if k == 1004 { // LEFT
+            if sel == 2 {
+                if accent == 39 { accent = 220 }
+                else if accent == 220 { accent = 207 }
+                else if accent == 207 { accent = 46 }
+                else { accent = 39 }
+            } else {
+                if pct > 0 { pct = pct - 5 }
+            }
+        }
+
+        int.w = wind_tui.wtui_width()
+        int.h = wind_tui.wtui_height()
+        wind_tui.wtui_clear()
+        wind_tui.wtui_fg(accent)
+        wind_tui.wtui_box(0, 0, w, h, " wind-tui ")
+        wind_tui.wtui_reset()
+
+        int.s0 = 0
+        int.s1 = 0
+        int.s2 = 0
+        if sel == 0 { s0 = 1 }
+        if sel == 1 { s1 = 1 }
+        if sel == 2 { s2 = 1 }
+        wind_tui.wtui_menuitem(2, 2, 24, "Обзор системы", s0)
+        wind_tui.wtui_menuitem(2, 3, 24, "Нагрузка", s1)
+        wind_tui.wtui_menuitem(2, 4, 24, "Настройки", s2)
+
+        wind_tui.wtui_fg(244)
+        wind_tui.wtui_hline(2, 6, w - 4)
+        wind_tui.wtui_reset()
+
+        if sel == 0 {
+            wind_tui.wtui_bold()
+            wind_tui.wtui_text(2, 8, "Обзор системы")
+            wind_tui.wtui_reset()
+            wind_tui.wtui_text(2, 10, "Терминал: ${w}x${h}")
+            wind_tui.wtui_text(2, 11, "Цвет акцента: ${accent}")
+        } else if sel == 1 {
+            wind_tui.wtui_bold()
+            wind_tui.wtui_text(2, 8, "Нагрузка (${pct}%) — меняй стрелками Влево/Вправо:")
+            wind_tui.wtui_reset()
+            wind_tui.wtui_fg(accent)
+            wind_tui.wtui_bar(2, 10, 32, pct)
+            wind_tui.wtui_reset()
+        } else {
+            wind_tui.wtui_bold()
+            wind_tui.wtui_text(2, 8, "Настройки — выбор цвета рамки (Влево/Вправо):")
+            wind_tui.wtui_reset()
+            wind_tui.wtui_fg(accent)
+            wind_tui.wtui_text(2, 10, "Текущий цвет: #${accent}")
+            wind_tui.wtui_reset()
+        }
+
+        wind_tui.wtui_dim()
+        wind_tui.wtui_text(2, h - 2, "Вверх/Вниз: меню  |  Влево/Вправо: действие  |  q / Esc: выход")
+        wind_tui.wtui_reset()
+        wind_tui.wtui_present()
+        time.sleep(0.03)
+    }
+    wind_tui.wtui_shutdown()
+}
+
+tui_main()
