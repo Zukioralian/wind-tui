@@ -103,8 +103,10 @@ void wtui_fg(int fg) {
 }
 
 void wtui_bold(void)  { buf_str("\x1b[1m"); }
-void wtui_dim(void)   { buf_str("\x1b[2m"); }
-void wtui_reset(void) { buf_str("\x1b[0m"); }
+void wtui_dim(void)       { buf_str("\x1b[2m"); }
+void wtui_underline(void) { buf_str("\x1b[4m"); }
+void wtui_reverse(void)   { buf_str("\x1b[7m"); }
+void wtui_reset(void)     { buf_str("\x1b[0m"); }
 
 void wtui_text(int x, int y, const char *s) {
     if (!s) return;
@@ -125,6 +127,10 @@ void wtui_rect(int x, int y, int w, int h, const char *ch) {
 void wtui_hline(int x, int y, int w) {
     wtui_text(x, y, "");
     for (int i = 0; i < w; i++) buf_str("─");
+}
+
+void wtui_vline(int x, int y, int h) {
+    for (int j = 0; j < h; j++) wtui_text(x, y + j, "│");
 }
 
 void wtui_box(int x, int y, int w, int h, const char *title) {
@@ -151,6 +157,11 @@ void wtui_bar(int x, int y, int w, int pct) {
     int fill = (w * pct) / 100;
     wtui_text(x, y, "");
     for (int i = 0; i < w; i++) buf_str(i < fill ? "█" : "░");
+}
+
+void wtui_progress_label(int x, int y, int w, int pct, const char *label) {
+    wtui_bar(x, y, w, pct);
+    if (label && label[0]) wtui_text(x + w + 1, y, label);
 }
 
 void wtui_menuitem(int x, int y, int w, const char *text, int selected) {
