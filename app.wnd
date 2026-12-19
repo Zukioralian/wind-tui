@@ -3,7 +3,9 @@ c.import <wind_tui>
 
 func.tui_main() {
     wind_tui.wtui_init()
+    wind_tui.wtui_cursor(-1, -1)
     int.sel = 0
+    int.prev = -1
     int.pct = 35
     int.accent = 39
     int.running = 1
@@ -37,9 +39,18 @@ func.tui_main() {
             }
         }
 
+        // Перерисовываем всё поле только при смене вида или размера окна.
+        // В остальных кадрах wtui_present сам пришлёт изменённые ячейки.
+        if wind_tui.wtui_resized() == 1 {
+            wind_tui.wtui_clear()
+        }
+        if sel != prev {
+            wind_tui.wtui_clear()
+            prev = sel
+        }
+
         int.w = wind_tui.wtui_width()
         int.h = wind_tui.wtui_height()
-        wind_tui.wtui_clear()
         wind_tui.wtui_fg(accent)
         wind_tui.wtui_box(0, 0, w, h, " wind-tui ")
         wind_tui.wtui_reset()
@@ -62,26 +73,28 @@ func.tui_main() {
             wind_tui.wtui_bold()
             wind_tui.wtui_text(2, 8, "Обзор системы")
             wind_tui.wtui_reset()
-            wind_tui.wtui_text(2, 10, "Терминал: ${w}x${h}")
-            wind_tui.wtui_text(2, 11, "Цвет акцента: ${accent}")
+            wind_tui.wtui_text_clip(2, 10, 32, "Терминал: ${w}x${h}")
+            wind_tui.wtui_text_clip(2, 11, 32, "Цвет акцента: ${accent}")
         } else if sel == 1 {
             wind_tui.wtui_bold()
-            wind_tui.wtui_text(2, 8, "Нагрузка (${pct}%) — меняй стрелками Влево/Вправо:")
+            wind_tui.wtui_text_clip(2, 8, w - 4, "Нагрузка (${pct}%): Влево/Вправо меняют значение")
             wind_tui.wtui_reset()
             wind_tui.wtui_fg(accent)
             wind_tui.wtui_bar(2, 10, 32, pct)
             wind_tui.wtui_reset()
         } else {
+            int.sw = wind_tui.wtui_strwidth("Настройки")
             wind_tui.wtui_bold()
-            wind_tui.wtui_text(2, 8, "Настройки — выбор цвета рамки (Влево/Вправо):")
+            wind_tui.wtui_text_clip(2, 8, w - 4, "Настройки: выбор цвета рамки (Влево/Вправо)")
             wind_tui.wtui_reset()
             wind_tui.wtui_fg(accent)
-            wind_tui.wtui_text(2, 10, "Текущий цвет: #${accent}")
+            wind_tui.wtui_text_clip(2, 10, 32, "Текущий цвет: #${accent}")
+            wind_tui.wtui_text_clip(2, 11, 32, "Ширина слова «Настройки»: ${sw}")
             wind_tui.wtui_reset()
         }
 
         wind_tui.wtui_dim()
-        wind_tui.wtui_text(2, h - 2, "Вверх/Вниз: меню  |  Влево/Вправо: действие  |  q / Esc: выход")
+        wind_tui.wtui_text_clip(2, h - 2, w - 4, "Вверх/Вниз: меню  |  Влево/Вправо: действие  |  q / Esc: выход")
         wind_tui.wtui_reset()
         wind_tui.wtui_present()
         time.sleep(0.03)
