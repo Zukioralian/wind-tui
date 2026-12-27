@@ -1,5 +1,5 @@
 // Интерактивный TUI-монитор на wind-tui.
-c.import <wind_tui>
+use wind_tui
 
 func.tui_main() {
     wind_tui.wtui_init()

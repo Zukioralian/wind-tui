@@ -1,14 +1,31 @@
 WIND ?= $(if $(wildcard ../bin/wind),../bin/wind,wind)
+WNDPKG ?= $(if $(wildcard ../bin/wndpkg),../bin/wndpkg,wndpkg)
 CFLAGS ?= -O2 -Wall -Wextra
 
-.PHONY: all check clean
+.PHONY: all package check clean
 all: tui-demo
 
-check:
+package: .build/package/wind.toml
+
+.build/package/wind.toml: bindings/wind.toml.in .build/libwind_tui.a native/wind_tui.h
+	mkdir -p .build/package/include .build/package/lib
+	cp native/wind_tui.h .build/package/include/
+	cp .build/libwind_tui.a .build/package/lib/
+	sed "s/@SHA256@/$$(sha256sum .build/libwind_tui.a | cut -d' ' -f1)/" $< > $@
+
+wind.lock: .build/package/wind.toml
+	@mkdir -p .build/env
+	# Keep wndpkg from resolving the previous lock in the parent project.
+	@touch .build/env/wind.toml
+	@rm -f .build/env/wind.lock
+	cd .build/env && $(if $(findstring /,$(WNDPKG)),$(abspath $(WNDPKG)),$(WNDPKG)) install --offline --local ../package
+	mv .build/env/wind.lock $@
+
+check: wind.lock
 	$(WIND) check app.wnd
 
-tui-demo: $(wildcard *.wnd bindings/*.windbind native/*.h) .build/libwind_tui.a
-	cd .build && CPATH="$(CURDIR)/native" LIBRARY_PATH="$(CURDIR)/.build" $(if $(findstring /,$(WIND)),$(abspath $(WIND)),$(WIND)) build --cc ../link.sh ../app.wnd
+tui-demo: $(wildcard *.wnd) wind.lock
+	cd .build && $(if $(findstring /,$(WIND)),$(abspath $(WIND)),$(WIND)) build ../app.wnd
 	mv .build/app $@
 
 .build/libwind_tui.a: .build/wind_tui.o
@@ -19,4 +36,4 @@ tui-demo: $(wildcard *.wnd bindings/*.windbind native/*.h) .build/libwind_tui.a
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -rf .build tui-demo
+	rm -rf .build wind.lock wind.lock.guard tui-demo

@@ -1,0 +1,42 @@
+schema = 2
+[package]
+name = "wind_tui"
+type = "native"
+
+[native]
+schema = 1
+mode = "manual"
+headers = ["wind_tui.h"]
+functions = [
+  {name="wtui_init", symbol="wtui_init", params=[], result="void"},
+  {name="wtui_shutdown", symbol="wtui_shutdown", params=[], result="void"},
+  {name="wtui_width", symbol="wtui_width", params=[], result="int"},
+  {name="wtui_height", symbol="wtui_height", params=[], result="int"},
+  {name="wtui_resized", symbol="wtui_resized", params=[], result="int"},
+  {name="wtui_key", symbol="wtui_key", params=[], result="int"},
+  {name="wtui_strwidth", symbol="wtui_strwidth", params=["const char*"], result="int", args=[{index=1, policy="borrow_cstr"}]},
+  {name="wtui_clear", symbol="wtui_clear", params=[], result="void"},
+  {name="wtui_color", symbol="wtui_color", params=["int", "int"], result="void"},
+  {name="wtui_fg", symbol="wtui_fg", params=["int"], result="void"},
+  {name="wtui_bold", symbol="wtui_bold", params=[], result="void"},
+  {name="wtui_dim", symbol="wtui_dim", params=[], result="void"},
+  {name="wtui_underline", symbol="wtui_underline", params=[], result="void"},
+  {name="wtui_reverse", symbol="wtui_reverse", params=[], result="void"},
+  {name="wtui_reset", symbol="wtui_reset", params=[], result="void"},
+  {name="wtui_text", symbol="wtui_text", params=["int", "int", "const char*"], result="void", args=[{index=3, policy="borrow_cstr"}]},
+  {name="wtui_text_clip", symbol="wtui_text_clip", params=["int", "int", "int", "const char*"], result="const char*", result_policy="copy_cstr", args=[{index=4, policy="borrow_cstr"}]},
+  {name="wtui_rect", symbol="wtui_rect", params=["int", "int", "int", "int", "const char*"], result="void", args=[{index=5, policy="borrow_cstr"}]},
+  {name="wtui_hline", symbol="wtui_hline", params=["int", "int", "int"], result="void"},
+  {name="wtui_vline", symbol="wtui_vline", params=["int", "int", "int"], result="void"},
+  {name="wtui_box", symbol="wtui_box", params=["int", "int", "int", "int", "const char*"], result="void", args=[{index=5, policy="borrow_cstr"}]},
+  {name="wtui_bar", symbol="wtui_bar", params=["int", "int", "int", "int"], result="void"},
+  {name="wtui_progress_label", symbol="wtui_progress_label", params=["int", "int", "int", "int", "const char*"], result="void", args=[{index=5, policy="borrow_cstr"}]},
+  {name="wtui_menuitem", symbol="wtui_menuitem", params=["int", "int", "int", "const char*", "int"], result="void", args=[{index=4, policy="borrow_cstr"}]},
+  {name="wtui_cursor", symbol="wtui_cursor", params=["int", "int"], result="void"},
+  {name="wtui_present", symbol="wtui_present", params=[], result="void"},
+]
+
+[[native.providers]]
+target = "x86_64-linux-gnu"
+kind = "static"
+files = [{role="archive", path="lib/libwind_tui.a", sha256="@SHA256@"}]

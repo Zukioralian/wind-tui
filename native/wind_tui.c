@@ -11,7 +11,6 @@
 #include <unistd.h>
 #include <wchar.h>
 
-extern int wind_main(void);
 
 /* ---- current drawing attributes ---------------------------------------- */
 
@@ -654,8 +653,4 @@ void wtui_present(void) {
 
     if (g_flen > 0) (void)write(STDOUT_FILENO, g_frame, g_flen);
     g_flen = 0;
-}
-
-int main(void) {
-    return wind_main();
 }

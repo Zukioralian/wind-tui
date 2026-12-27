@@ -1,2 +1,4 @@
 .build/
 /tui-demo
+/wind.lock
+/wind.lock.guard
