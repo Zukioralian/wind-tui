@@ -71,4 +71,3 @@ int.n = wind_tui.wtui_strwidth("Настройки") // 9
 
 > [!NOTE]
 > Экспериментальный проект, может работать не стабильно.
-> created by gemini
