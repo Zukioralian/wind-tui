@@ -166,6 +166,13 @@ static int utf8_decode(const unsigned char *s, unsigned int *cp) {
         }
         v = (v << 6) | (unsigned int)(s[i] & 0x3Fu);
     }
+    /* Reject overlong forms, surrogates and values past U+10FFFF. */
+    static const unsigned int min_cp[] = {0x80, 0x800, 0x10000};
+    if (v < min_cp[n - 1] || v > 0x10FFFF ||
+        (v >= 0xD800 && v <= 0xDFFF)) {
+        *cp = 0xFFFD;
+        return 1;
+    }
     *cp = v;
     return n + 1;
 }
@@ -173,6 +180,25 @@ static int utf8_decode(const unsigned char *s, unsigned int *cp) {
 static int cp_width(unsigned int cp) {
     int w = wcwidth((wchar_t)cp);
     return w < 1 ? 1 : w;
+}
+
+/* Text is data, never terminal commands. Control characters and invalid
+   UTF-8 become U+FFFD (tab becomes a space), so a string containing ESC
+   cannot inject escape sequences into the frame. Returns byte length. */
+static int sanitize_glyph(unsigned int cp, const unsigned char *bytes, int n,
+                          unsigned char out[4]) {
+    if (cp == '\t') {
+        out[0] = ' ';
+        return 1;
+    }
+    if (cp < 0x20 || (cp >= 0x7F && cp < 0xA0) ||
+        (cp == 0xFFFD && !(n == 3 && bytes[0] == 0xEF &&
+                           bytes[1] == 0xBF && bytes[2] == 0xBD))) {
+        out[0] = 0xEF; out[1] = 0xBF; out[2] = 0xBD;
+        return 3;
+    }
+    memcpy(out, bytes, (size_t)n);
+    return n;
 }
 
 static int g_locale_ready = 0;
@@ -296,7 +322,9 @@ static int draw_text(int x, int y, const char *s, int maxw) {
         int n = utf8_decode(p, &cp);
         int w = cp_width(cp);
         if (maxw >= 0 && cols + w > maxw) break;
-        put_cell(x + cols, y, p, n, w);
+        unsigned char glyph[4];
+        int gn = sanitize_glyph(cp, p, n, glyph);
+        put_cell(x + cols, y, glyph, gn, w);
         cols += w;
         p += n;
     }
@@ -309,8 +337,10 @@ static void fill_cols(int x, int y, int w, const char *s) {
     unsigned int cp;
     int n = utf8_decode(p, &cp);
     int gw = cp_width(cp);
+    unsigned char glyph[4];
+    int gn = sanitize_glyph(cp, p, n, glyph);
     for (int i = 0; i + gw <= w; i += gw) {
-        put_cell(x + i, y, p, n, gw);
+        put_cell(x + i, y, glyph, gn, gw);
     }
 }
 
@@ -605,9 +635,11 @@ const char *wtui_text_clip(int x, int y, int maxw, const char *s) {
             int n = utf8_decode(p, &cp);
             int w = cp_width(cp);
             if (used + w > maxw) break;
-            if (out + (size_t)n + 1 > g_clip_cap) break;
-            memcpy(g_clip + out, p, (size_t)n);
-            out += (size_t)n;
+            unsigned char glyph[4];
+            int gn = sanitize_glyph(cp, p, n, glyph);
+            if (out + (size_t)gn + 1 > g_clip_cap) break;
+            memcpy(g_clip + out, glyph, (size_t)gn);
+            out += (size_t)gn;
             used += w;
             p += n;
         }
