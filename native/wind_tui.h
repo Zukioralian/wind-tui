@@ -30,6 +30,8 @@ enum {
     WTUI_KEY_F11   = 1021,
     WTUI_KEY_F12   = 1022,
     WTUI_KEY_SHIFT_TAB = 1023,
+    WTUI_KEY_MOUSE = 1100,
+    WTUI_KEY_PASTE = 1101,
     WTUI_KEY_ALT_BASE  = 2000  /* Alt+key arrives as WTUI_KEY_ALT_BASE + byte */
 };
 
@@ -39,6 +41,14 @@ int  wtui_width(void);
 int  wtui_height(void);
 int  wtui_resized(void);
 int  wtui_key(void);
+void wtui_set_mouse(int on);
+int  wtui_mouse_x(void);
+int  wtui_mouse_y(void);
+int  wtui_mouse_button(void);
+int  wtui_mouse_pressed(void);
+void wtui_set_bracketed_paste(int on);
+const char *wtui_paste_text(void);
+int  wtui_paste_truncated(void);
 
 int  wtui_strwidth(const char *s);
 

@@ -119,6 +119,23 @@ int main(void) {
     CHECK(wtui_key() == WTUI_KEY_NONE);
     CHECK(write(wfd, "C", strlen("C")) == (ssize_t)strlen("C"));
     CHECK(wtui_key() == WTUI_KEY_RIGHT);
+    /* Mouse (SGR) and bracketed paste, paste split across writes. */
+    const char *mouse = "\x1b[<0;11;6M\x1b[<0;11;6m";
+    CHECK(write(wfd, mouse, strlen(mouse)) == (ssize_t)strlen(mouse));
+    CHECK(wtui_key() == WTUI_KEY_MOUSE);
+    CHECK(wtui_mouse_button() == 0 && wtui_mouse_pressed() == 1);
+    CHECK(wtui_mouse_x() == 10 && wtui_mouse_y() == 5);
+    CHECK(wtui_key() == WTUI_KEY_MOUSE);
+    CHECK(wtui_mouse_pressed() == 0);
+    const char *paste1 = "\x1b[200~hello \x1b[31m not a key";
+    CHECK(write(wfd, paste1, strlen(paste1)) == (ssize_t)strlen(paste1));
+    CHECK(wtui_key() == WTUI_KEY_NONE);
+    const char *paste2 = " tail\x1b[201~z";
+    CHECK(write(wfd, paste2, strlen(paste2)) == (ssize_t)strlen(paste2));
+    CHECK(wtui_key() == WTUI_KEY_PASTE);
+    CHECK(strcmp(wtui_paste_text(), "hello \x1b[31m not a key tail") == 0);
+    CHECK(wtui_paste_truncated() == 0);
+    CHECK(wtui_key() == 'z');
     /* Lone Escape. */
     CHECK(write(wfd, "\x1b", strlen("\x1b")) == (ssize_t)strlen("\x1b"));
     CHECK(wtui_key() == WTUI_KEY_ESC);

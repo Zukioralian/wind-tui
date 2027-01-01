@@ -355,11 +355,23 @@ static size_t g_clip_cap = 0;
 #define WTUI_LEAVE "\x1b[0m\x1b[?25h\x1b[?1049l"
 
 static volatile sig_atomic_t g_active = 0;
+static volatile sig_atomic_t g_mouse_on = 0;
+static volatile sig_atomic_t g_paste_on = 0;
 static struct sigaction g_old_sig[32];
 static int g_sig_installed[32];
 
 static void restore_terminal_raw(void) {
     /* Only async-signal-safe calls: write and tcsetattr. */
+    if (g_mouse_on) {
+        const char off[] = "\x1b[?1006l\x1b[?1000l";
+        ssize_t w = write(STDOUT_FILENO, off, sizeof off - 1);
+        (void)w;
+    }
+    if (g_paste_on) {
+        const char off[] = "\x1b[?2004l";
+        ssize_t w = write(STDOUT_FILENO, off, sizeof off - 1);
+        (void)w;
+    }
     const char leave[] = WTUI_LEAVE;
     ssize_t w = write(STDOUT_FILENO, leave, sizeof leave - 1);
     (void)w;
@@ -413,6 +425,16 @@ static void tstp_handler(int sig) {
         const char enter[] = WTUI_ENTER;
         ssize_t w = write(STDOUT_FILENO, enter, sizeof enter - 1);
         (void)w;
+        if (g_mouse_on) {
+            const char on[] = "\x1b[?1000h\x1b[?1006h";
+            w = write(STDOUT_FILENO, on, sizeof on - 1);
+            (void)w;
+        }
+        if (g_paste_on) {
+            const char on[] = "\x1b[?2004h";
+            w = write(STDOUT_FILENO, on, sizeof on - 1);
+            (void)w;
+        }
         g_winch_flag = 1;
         g_resized_flag = 1;
     }
@@ -503,11 +525,15 @@ void wtui_init(void) {
 
     g_active = 1;
     (void)write_all(WTUI_ENTER, sizeof WTUI_ENTER - 1);
+    if (g_mouse_on) (void)write_all("\x1b[?1000h\x1b[?1006h", 16);
+    if (g_paste_on) (void)write_all("\x1b[?2004h", 8);
 }
 
 void wtui_shutdown(void) {
     if (!g_active) return;
     g_active = 0;
+    if (g_mouse_on) (void)write_all("\x1b[?1006l\x1b[?1000l", 16);
+    if (g_paste_on) (void)write_all("\x1b[?2004l", 8);
     (void)write_all(WTUI_LEAVE, sizeof WTUI_LEAVE - 1);
     remove_signal_handlers();
 
@@ -536,6 +562,58 @@ void wtui_shutdown(void) {
     g_emit_bg = -1;
     g_emit_attr = 0;
     g_flen = 0;
+}
+
+/* ---- mouse and bracketed paste ----------------------------------------- */
+
+static int g_mouse_x = -1, g_mouse_y = -1;
+static int g_mouse_button = -1, g_mouse_pressed = 0;
+
+void wtui_set_mouse(int on) {
+    on = on ? 1 : 0;
+    if (on == g_mouse_on) return;
+    g_mouse_on = on;
+    if (g_active)
+        (void)write_all(on ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1006l\x1b[?1000l", 16);
+}
+
+int wtui_mouse_x(void)       { return g_mouse_x; }
+int wtui_mouse_y(void)       { return g_mouse_y; }
+int wtui_mouse_button(void)  { return g_mouse_button; }
+int wtui_mouse_pressed(void) { return g_mouse_pressed; }
+
+static char *g_paste = NULL;
+static size_t g_paste_len = 0, g_paste_cap = 0;
+static int g_paste_truncated = 0;
+static int g_in_paste = 0;
+
+void wtui_set_bracketed_paste(int on) {
+    on = on ? 1 : 0;
+    if (on == g_paste_on) return;
+    g_paste_on = on;
+    if (g_active)
+        (void)write_all(on ? "\x1b[?2004h" : "\x1b[?2004l", 8);
+}
+
+const char *wtui_paste_text(void) { return g_paste ? g_paste : ""; }
+int wtui_paste_truncated(void)    { return g_paste_truncated; }
+
+static void paste_append(const unsigned char *data, size_t n) {
+    if (g_paste_len + n + 1 > g_paste_cap) {
+        size_t cap = g_paste_cap ? g_paste_cap : 4096;
+        while (cap < g_paste_len + n + 1) cap *= 2;
+        if (cap > 1024 * 1024) cap = 1024 * 1024;
+        if (cap <= g_paste_cap) { g_paste_truncated = 1; return; }
+        char *q = realloc(g_paste, cap);
+        if (!q) { g_paste_truncated = 1; return; }
+        g_paste = q;
+        g_paste_cap = cap;
+    }
+    size_t room = g_paste_cap - 1 - g_paste_len;
+    if (n > room) { n = room; g_paste_truncated = 1; }
+    memcpy(g_paste + g_paste_len, data, n);
+    g_paste_len += n;
+    g_paste[g_paste_len] = '\0';
 }
 
 /* ---- input ------------------------------------------------------------- */
@@ -629,6 +707,30 @@ static int parse_escape(void) {
         return WTUI_KEY_ALT_BASE + kind;
     }
     size_t i = g_in_pos + 2;
+    if (i < g_in_len && g_inbuf[i] == '<') {
+        /* SGR mouse: ESC [ < button ; x ; y M/m */
+        size_t j = i + 1;
+        int vals[3] = {0, 0, 0}, vi = 0;
+        while (j < g_in_len && g_inbuf[j] != 'M' && g_inbuf[j] != 'm') {
+            unsigned char ch = g_inbuf[j];
+            if (ch >= '0' && ch <= '9') {
+                if (vi < 3) vals[vi] = vals[vi] * 10 + (ch - '0');
+            } else if (ch == ';') {
+                vi++;
+            } else {
+                g_in_pos = j + 1;
+                return WTUI_KEY_NONE;
+            }
+            j++;
+        }
+        if (j >= g_in_len) return avail > 64 ? (g_in_pos = g_in_len, WTUI_KEY_NONE) : -1;
+        g_mouse_button = vals[0];
+        g_mouse_x = vals[1] - 1;
+        g_mouse_y = vals[2] - 1;
+        g_mouse_pressed = g_inbuf[j] == 'M';
+        g_in_pos = j + 1;
+        return WTUI_KEY_MOUSE;
+    }
     int first_param = 0, have_param = 0;
     while (i < g_in_len && g_inbuf[i] >= 0x30 && g_inbuf[i] <= 0x3F) {
         if (g_inbuf[i] >= '0' && g_inbuf[i] <= '9' && !have_param) {
@@ -651,30 +753,71 @@ static int parse_escape(void) {
     }
     int key = csi_final_key(final, first_param);
     g_in_pos = i + 1;
+    if (final == '~' && first_param == 200) {
+        g_in_paste = 1;
+        g_paste_len = 0;
+        g_paste_truncated = 0;
+        if (g_paste) g_paste[0] = '\0';
+        return -2; /* paste started, keep reading */
+    }
     return key;
 }
 
+/* Consume paste bytes until ESC [ 201 ~. Returns WTUI_KEY_PASTE when
+   the paste is complete, WTUI_KEY_NONE when more input is needed. */
+static int read_paste(void) {
+    static const char term[] = "\x1b[201~";
+    for (;;) {
+        size_t avail = g_in_len - g_in_pos;
+        if (avail >= sizeof term - 1) {
+            for (size_t i = 0; i + sizeof term - 1 <= avail; i++) {
+                if (memcmp(g_inbuf + g_in_pos + i, term, sizeof term - 1) == 0) {
+                    paste_append(g_inbuf + g_in_pos, i);
+                    g_in_pos += i + sizeof term - 1;
+                    g_in_paste = 0;
+                    return WTUI_KEY_PASTE;
+                }
+            }
+            /* Keep a tail that could be a split terminator. */
+            size_t keep = sizeof term - 2;
+            paste_append(g_inbuf + g_in_pos, avail - keep);
+            g_in_pos = g_in_len - keep;
+            avail = keep;
+        }
+        if (!fill_input(0) || g_in_len - g_in_pos == avail)
+            return WTUI_KEY_NONE;
+    }
+}
+
 int wtui_key(void) {
-    if (g_in_pos >= g_in_len && !fill_input(0)) return WTUI_KEY_NONE;
-    unsigned char c = g_inbuf[g_in_pos];
-    if (c != 27) {
-        g_in_pos++;
-        if (c == '\n' || c == '\r') return WTUI_KEY_ENTER;
-        return (int)c;
+    for (;;) {
+        if (g_in_paste) {
+            if (g_in_pos >= g_in_len && !fill_input(0)) return WTUI_KEY_NONE;
+            return read_paste();
+        }
+        if (g_in_pos >= g_in_len && !fill_input(0)) return WTUI_KEY_NONE;
+        unsigned char c = g_inbuf[g_in_pos];
+        if (c != 27) {
+            g_in_pos++;
+            if (c == '\n' || c == '\r') return WTUI_KEY_ENTER;
+            return (int)c;
+        }
+        /* ESC: wait briefly for the rest of a sequence before deciding
+           this was the Escape key on its own. */
+        if (g_in_len - g_in_pos < 2) fill_input(25);
+        if (g_in_len - g_in_pos < 2) {
+            g_in_pos++;
+            return WTUI_KEY_ESC;
+        }
+        int key = parse_escape();
+        if (key == -2) continue; /* bracketed paste started */
+        if (key >= 0) return key;
+        fill_input(25);
+        key = parse_escape();
+        if (key == -2) continue;
+        if (key >= 0) return key;
+        return WTUI_KEY_NONE; /* incomplete sequence stays buffered */
     }
-    /* ESC: wait briefly for the rest of a sequence before deciding
-       this was the Escape key on its own. */
-    if (g_in_len - g_in_pos < 2) fill_input(25);
-    if (g_in_len - g_in_pos < 2) {
-        g_in_pos++;
-        return WTUI_KEY_ESC;
-    }
-    int key = parse_escape();
-    if (key >= 0) return key;
-    fill_input(25);
-    key = parse_escape();
-    if (key >= 0) return key;
-    return WTUI_KEY_NONE; /* incomplete sequence stays buffered */
 }
 
 /* ---- drawing state ----------------------------------------------------- */
