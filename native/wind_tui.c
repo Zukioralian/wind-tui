@@ -21,8 +21,8 @@
 #define ATTR_UNDERLINE 4u
 #define ATTR_REVERSE   8u
 
-static int      g_cur_fg   = -1;
-static int      g_cur_bg   = -1;
+static int      g_cur_fg   = 0;
+static int      g_cur_bg   = 0;
 static unsigned g_cur_attr = 0;
 
 /* ---- output buffer ------------------------------------------------------ */
@@ -178,6 +178,11 @@ static int utf8_decode(const unsigned char *s, unsigned int *cp) {
 }
 
 static int cp_width(unsigned int cp) {
+    /* Emoji and flags are two cells even where wcwidth says one. */
+    if ((cp >= 0x1F300 && cp <= 0x1FAFF) ||
+        (cp >= 0x1F1E6 && cp <= 0x1F1FF) ||
+        (cp >= 0x2600 && cp <= 0x27BF && cp != 0x2764))
+        return 2;
     int w = wcwidth((wchar_t)cp);
     return w < 1 ? 1 : w;
 }
@@ -201,6 +206,78 @@ static int sanitize_glyph(unsigned int cp, const unsigned char *bytes, int n,
     return n;
 }
 
+static int cp_is_combining(unsigned int cp) {
+    return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x0483 && cp <= 0x0489) ||
+           (cp >= 0x0591 && cp <= 0x05BD) || cp == 0x05BF ||
+           (cp >= 0x05C1 && cp <= 0x05C2) || (cp >= 0x05C4 && cp <= 0x05C7) ||
+           (cp >= 0x0610 && cp <= 0x061A) || (cp >= 0x064B && cp <= 0x065F) ||
+           cp == 0x0670 || (cp >= 0x06D6 && cp <= 0x06DC) ||
+           (cp >= 0x0E31 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E) ||
+           (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) ||
+           (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0xFE00 && cp <= 0xFE0F) ||
+           (cp >= 0xFE20 && cp <= 0xFE2F) || (cp >= 0xE0100 && cp <= 0xE01EF) ||
+           (cp >= 0xE0020 && cp <= 0xE007F) ||
+           (cp >= 0x1F3FB && cp <= 0x1F3FF);
+}
+
+static int cp_is_regional(unsigned int cp) {
+    return cp >= 0x1F1E6 && cp <= 0x1F1FF;
+}
+
+/* Scan one grapheme cluster: a base plus its combining marks, variation
+   selectors and skin tones, ZWJ-joined sequences and flag pairs count
+   as one cell. Sanitized bytes go to out (32 bytes max), the return
+   value is bytes consumed from the input, *width the cell width. */
+static int scan_cluster(const unsigned char *p, unsigned char out[33],
+                        int *width) {
+    unsigned int cp;
+    int n = utf8_decode(p, &cp);
+    int total = n;
+    int out_len = sanitize_glyph(cp, p, n, out);
+    int w = cp_is_combining(cp) ? 1 : cp_width(cp);
+    int regional = cp_is_regional(cp);
+    for (;;) {
+        const unsigned char *next = p + total;
+        if (!*next) break;
+        unsigned int ncp;
+        int nn = utf8_decode(next, &ncp);
+        if (regional && cp_is_regional(ncp)) {
+            regional = 0;
+            w = 2;
+        } else if (cp_is_combining(ncp)) {
+            if (ncp == 0xFE0F && w < 2) w = 2;       /* emoji presentation */
+            if (ncp == 0xFE0E) w = 1;                /* text presentation */
+            if (ncp == 0x20E3) w = 2;                /* keycap */
+        } else if (ncp == 0x200D) {
+            /* ZWJ: join the following base into the same cell. */
+            unsigned char zwj[4];
+            int zn = sanitize_glyph(ncp, next, nn, zwj);
+            if (out_len + zn <= 32) {
+                memcpy(out + out_len, zwj, (size_t)zn);
+                out_len += zn;
+            }
+            total += nn;
+            next = p + total;
+            if (!*next) break;
+            nn = utf8_decode(next, &ncp);
+            if (cp_width(ncp) > w) w = cp_width(ncp);
+            regional = cp_is_regional(ncp);
+        } else {
+            break;
+        }
+        unsigned char glyph[4];
+        int gn = sanitize_glyph(ncp, next, nn, glyph);
+        if (out_len + gn <= 32) {
+            memcpy(out + out_len, glyph, (size_t)gn);
+            out_len += gn;
+        }
+        total += nn;
+    }
+    out[out_len] = '\0';
+    *width = w < 1 ? 1 : (w > 2 ? 2 : w);
+    return total;
+}
+
 static int g_locale_ready = 0;
 
 static void ensure_locale(void) {
@@ -216,9 +293,10 @@ int wtui_strwidth(const char *s) {
     const unsigned char *p = (const unsigned char *)s;
     int total = 0;
     while (*p) {
-        unsigned int cp;
-        int n = utf8_decode(p, &cp);
-        total += cp_width(cp);
+        unsigned char glyph[33];
+        int w;
+        int n = scan_cluster(p, glyph, &w);
+        total += w;
         p += n;
     }
     return total;
@@ -227,12 +305,12 @@ int wtui_strwidth(const char *s) {
 /* ---- cell grid --------------------------------------------------------- */
 
 typedef struct {
-    unsigned char  g[5];  /* glyph bytes, NUL terminated; empty = blank */
+    unsigned char  g[33]; /* cluster bytes, NUL terminated; empty = blank */
     unsigned char  gw;    /* display width 1 or 2; 0 for blank/continuation */
     unsigned char  cont;  /* second column of a wide glyph */
     unsigned char  attr;
-    unsigned short fg;    /* palette index + 1; 0 = terminal default */
-    unsigned short bg;    /* palette index + 1; 0 = terminal default */
+    int fg;               /* 0 = default, 1..256 = palette+1, else 0x1000000|rgb */
+    int bg;
 } Cell;
 
 static Cell *g_grid = NULL;   /* frame being drawn */
@@ -242,8 +320,8 @@ static int   g_grid_h = 0;
 static int   g_need_clear = 1;
 
 /* actual terminal state tracked for the emitter */
-static int g_emit_fg   = -1;
-static int g_emit_bg   = -1;
+static int g_emit_fg   = 0;
+static int g_emit_bg   = 0;
 static unsigned g_emit_attr = 0;
 
 static int g_cursor_x = -1;
@@ -294,13 +372,13 @@ static void put_cell(int x, int y, const unsigned char *bytes, int n, int w) {
     for (int i = 0; i < w; i++) detach_cell(x + i, y);
     Cell *c = &g_grid[(size_t)y * (size_t)g_grid_w + x];
     memset(c, 0, sizeof *c);
-    if (n > 4) n = 4;
+    if (n > 32) n = 32;
     memcpy(c->g, bytes, (size_t)n);
     c->gw   = (unsigned char)w;
     c->cont = 0;
     c->attr = (unsigned char)g_cur_attr;
-    c->fg   = (unsigned short)(g_cur_fg < 0 ? 0 : g_cur_fg + 1);
-    c->bg   = (unsigned short)(g_cur_bg < 0 ? 0 : g_cur_bg + 1);
+    c->fg   = g_cur_fg;
+    c->bg   = g_cur_bg;
     if (w == 2) {
         Cell *c2 = c + 1;
         memset(c2, 0, sizeof *c2);
@@ -318,13 +396,11 @@ static int draw_text(int x, int y, const char *s, int maxw) {
     const unsigned char *p = (const unsigned char *)s;
     int cols = 0;
     while (*p) {
-        unsigned int cp;
-        int n = utf8_decode(p, &cp);
-        int w = cp_width(cp);
+        unsigned char glyph[33];
+        int w;
+        int n = scan_cluster(p, glyph, &w);
         if (maxw >= 0 && cols + w > maxw) break;
-        unsigned char glyph[4];
-        int gn = sanitize_glyph(cp, p, n, glyph);
-        put_cell(x + cols, y, glyph, gn, w);
+        put_cell(x + cols, y, glyph, (int)strlen((const char *)glyph), w);
         cols += w;
         p += n;
     }
@@ -334,11 +410,10 @@ static int draw_text(int x, int y, const char *s, int maxw) {
 static void fill_cols(int x, int y, int w, const char *s) {
     if (!s || !s[0] || w <= 0) return;
     const unsigned char *p = (const unsigned char *)s;
-    unsigned int cp;
-    int n = utf8_decode(p, &cp);
-    int gw = cp_width(cp);
-    unsigned char glyph[4];
-    int gn = sanitize_glyph(cp, p, n, glyph);
+    unsigned char glyph[33];
+    int gw;
+    scan_cluster(p, glyph, &gw);
+    int gn = (int)strlen((const char *)glyph);
     for (int i = 0; i + gw <= w; i += gw) {
         put_cell(x + i, y, glyph, gn, gw);
     }
@@ -513,8 +588,8 @@ void wtui_init(void) {
         g_raw_on = 1;
     }
 
-    g_cur_fg   = -1;
-    g_cur_bg   = -1;
+    g_cur_fg   = 0;
+    g_cur_bg   = 0;
     g_cur_attr = 0;
     g_need_clear    = 1;
     g_resized_flag  = 0;
@@ -558,8 +633,8 @@ void wtui_shutdown(void) {
     g_cursor_shown = 1;
     g_cursor_emit_x = -1;
     g_cursor_emit_y = -1;
-    g_emit_fg = -1;
-    g_emit_bg = -1;
+    g_emit_fg = 0;
+    g_emit_bg = 0;
     g_emit_attr = 0;
     g_flen = 0;
 }
@@ -822,13 +897,39 @@ int wtui_key(void) {
 
 /* ---- drawing state ----------------------------------------------------- */
 
+static int encode_palette(int idx) {
+    if (idx < 0) return 0;
+    if (idx > 255) idx = 255;
+    return idx + 1;
+}
+
+static int encode_rgb(int r, int g, int b) {
+    r = r < 0 ? 0 : (r > 255 ? 255 : r);
+    g = g < 0 ? 0 : (g > 255 ? 255 : g);
+    b = b < 0 ? 0 : (b > 255 ? 255 : b);
+    return 0x1000000 | (r << 16) | (g << 8) | b;
+}
+
 void wtui_color(int fg, int bg) {
-    g_cur_fg = fg;
-    g_cur_bg = bg;
+    g_cur_fg = encode_palette(fg);
+    g_cur_bg = encode_palette(bg);
 }
 
 void wtui_fg(int fg) {
-    g_cur_fg = fg;
+    g_cur_fg = encode_palette(fg);
+}
+
+void wtui_fg_rgb(int r, int g, int b) {
+    g_cur_fg = encode_rgb(r, g, b);
+}
+
+void wtui_bg_rgb(int r, int g, int b) {
+    g_cur_bg = encode_rgb(r, g, b);
+}
+
+void wtui_color_rgb(int fr, int fg, int fb, int br, int bg, int bb) {
+    g_cur_fg = encode_rgb(fr, fg, fb);
+    g_cur_bg = encode_rgb(br, bg, bb);
 }
 
 void wtui_bold(void)      { g_cur_attr |= ATTR_BOLD; }
@@ -837,8 +938,8 @@ void wtui_underline(void) { g_cur_attr |= ATTR_UNDERLINE; }
 void wtui_reverse(void)   { g_cur_attr |= ATTR_REVERSE; }
 
 void wtui_reset(void) {
-    g_cur_fg   = -1;
-    g_cur_bg   = -1;
+    g_cur_fg   = 0;
+    g_cur_bg   = 0;
     g_cur_attr = 0;
 }
 
@@ -869,8 +970,8 @@ const char *wtui_text_clip(int x, int y, int maxw, const char *s) {
     ensure_grid();
     if (maxw < 0) maxw = 0;
 
-    /* A glyph is at most 4 bytes, so 4 * maxw + 1 always fits. */
-    size_t need = (size_t)maxw * 4u + 1u;
+    /* A cluster is at most 32 bytes, so 32 * maxw + 1 always fits. */
+    size_t need = (size_t)maxw * 32u + 1u;
     if (g_clip_cap < need) {
         char *p = realloc(g_clip, need);
         if (p) {
@@ -890,15 +991,14 @@ const char *wtui_text_clip(int x, int y, int maxw, const char *s) {
         const unsigned char *p = (const unsigned char *)s;
         int used = 0;
         while (*p) {
-            unsigned int cp;
-            int n = utf8_decode(p, &cp);
-            int w = cp_width(cp);
+            unsigned char glyph[33];
+            int w;
+            int n = scan_cluster(p, glyph, &w);
             if (used + w > maxw) break;
-            unsigned char glyph[4];
-            int gn = sanitize_glyph(cp, p, n, glyph);
-            if (out + (size_t)gn + 1 > g_clip_cap) break;
-            memcpy(g_clip + out, glyph, (size_t)gn);
-            out += (size_t)gn;
+            size_t gn = strlen((const char *)glyph);
+            if (out + gn + 1 > g_clip_cap) break;
+            memcpy(g_clip + out, glyph, gn);
+            out += gn;
             used += w;
             p += n;
         }
@@ -987,14 +1087,22 @@ static void emit_attrs(int fg, int bg, unsigned attr) {
     if (attr & ATTR_DIM)       buf_str("\x1b[2m");
     if (attr & ATTR_UNDERLINE) buf_str("\x1b[4m");
     if (attr & ATTR_REVERSE)   buf_str("\x1b[7m");
-    char tmp[32];
+    char tmp[48];
     int n;
-    if (fg >= 0) {
-        n = snprintf(tmp, sizeof tmp, "\x1b[38;5;%dm", fg);
+    if (fg >= 0x1000000) {
+        n = snprintf(tmp, sizeof tmp, "\x1b[38;2;%d;%d;%dm",
+                     (fg >> 16) & 0xFF, (fg >> 8) & 0xFF, fg & 0xFF);
+        if (n > 0) buf_fmt(tmp, (size_t)n);
+    } else if (fg > 0) {
+        n = snprintf(tmp, sizeof tmp, "\x1b[38;5;%dm", fg - 1);
         if (n > 0) buf_fmt(tmp, (size_t)n);
     }
-    if (bg >= 0) {
-        n = snprintf(tmp, sizeof tmp, "\x1b[48;5;%dm", bg);
+    if (bg >= 0x1000000) {
+        n = snprintf(tmp, sizeof tmp, "\x1b[48;2;%d;%d;%dm",
+                     (bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF);
+        if (n > 0) buf_fmt(tmp, (size_t)n);
+    } else if (bg > 0) {
+        n = snprintf(tmp, sizeof tmp, "\x1b[48;5;%dm", bg - 1);
         if (n > 0) buf_fmt(tmp, (size_t)n);
     }
     g_emit_fg   = fg;
@@ -1011,8 +1119,8 @@ void wtui_present(void) {
     int clearing = g_need_clear;
     if (clearing) {
         buf_str("\x1b[0m\x1b[2J");
-        g_emit_fg   = -1;
-        g_emit_bg   = -1;
+        g_emit_fg   = 0;
+        g_emit_bg   = 0;
         g_emit_attr = 0;
         memset(g_prev, 0, (size_t)g_grid_w * (size_t)g_grid_h * sizeof(Cell));
     }
@@ -1044,9 +1152,7 @@ void wtui_present(void) {
             for (int i = sx; i < ex; i++) {
                 Cell *c = &g_grid[row + (size_t)i];
                 if (c->cont) continue;
-                emit_attrs(c->fg ? (int)c->fg - 1 : -1,
-                           c->bg ? (int)c->bg - 1 : -1,
-                           c->attr);
+                emit_attrs(c->fg, c->bg, c->attr);
                 if (c->gw == 0 || c->g[0] == 0) {
                     buf_str(" ");
                 } else {

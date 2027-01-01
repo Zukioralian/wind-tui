@@ -43,6 +43,17 @@ static void draw_plain(void) {
     wtui_present();
 }
 
+static void draw_cluster(void) {
+    wtui_clear();
+    wtui_fg_rgb(10, 20, 30);
+    wtui_text(0, 0, "e\xcc\x81\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9x");
+    wtui_reset();
+    wtui_fg(999);
+    wtui_text(0, 1, "clamp");
+    wtui_reset();
+    wtui_present();
+}
+
 static void present_only(void) {
     wtui_present();
 }
@@ -50,6 +61,13 @@ static void present_only(void) {
 int main(void) {
     CHECK(wtui_strwidth("hello") == 5);
     CHECK(wtui_strwidth(NULL) == 0);
+    /* Grapheme clusters occupy one cell. */
+    CHECK(wtui_strwidth("e\xcc\x81") == 1);                          /* e + combining acute */
+    CHECK(wtui_strwidth("\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9") == 2); /* ZWJ pair */
+    CHECK(wtui_strwidth("\xf0\x9f\x87\xba\xf0\x9f\x87\xa6") == 2);             /* flag */
+    CHECK(wtui_strwidth("\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd") == 2);             /* skin tone */
+    CHECK(wtui_strwidth("\xe2\x9d\xa4\xef\xb8\x8f") == 2);                       /* heart + VS16 */
+    CHECK(wtui_strwidth("1\xef\xb8\x8f\xe2\x83\xa3") == 2);                      /* keycap */
 
     wtui_init();
     char *frame = capture(draw_evil);
@@ -144,6 +162,13 @@ int main(void) {
     dup2(saved_in, STDIN_FILENO);
     close(saved_in);
     close(wfd);
+
+    frame = capture(draw_cluster);
+    CHECK(strstr(frame, "\x1b[38;2;10;20;30m") != NULL);
+    CHECK(strstr(frame, "e\xcc\x81\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9x") != NULL);
+    CHECK(strstr(frame, "\x1b[38;5;255m") != NULL);
+    CHECK(strstr(frame, "38;5;999") == NULL);
+    free(frame);
 
     wtui_shutdown();
     if (fails) {
