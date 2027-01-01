@@ -2,7 +2,7 @@ WIND ?= $(if $(wildcard ../bin/wind),../bin/wind,wind)
 WNDPKG ?= $(if $(wildcard ../bin/wndpkg),../bin/wndpkg,wndpkg)
 CFLAGS ?= -O2 -Wall -Wextra
 
-.PHONY: all package check clean
+.PHONY: all package check clean test-native
 all: tui-demo
 
 package: .build/package/wind.toml
@@ -37,3 +37,14 @@ tui-demo: $(wildcard *.wnd) wind.lock
 
 clean:
 	rm -rf .build wind.lock wind.lock.guard tui-demo
+
+# Native tests only: no Wind toolchain, no real terminal needed.
+.build/test_tui: tests/test_tui.c .build/libwind_tui.a
+	$(CC) $(CFLAGS) -Inative $< .build/libwind_tui.a -o $@
+
+.build/signal_client: tests/signal_client.c .build/libwind_tui.a
+	$(CC) $(CFLAGS) -Inative $< .build/libwind_tui.a -o $@
+
+test-native: .build/test_tui .build/signal_client
+	./.build/test_tui
+	python3 tests/test_signals.py ./.build/signal_client

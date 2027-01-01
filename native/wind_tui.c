@@ -1,7 +1,9 @@
 #define _XOPEN_SOURCE 700
 #define _POSIX_C_SOURCE 200809L
 #include "wind_tui.h"
+#include <errno.h>
 #include <locale.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +55,26 @@ static void buf_fmt(const char *s, size_t n) {
     if (g_flen + n + 1 > g_fcap) return;
     memcpy(g_frame + g_flen, s, n);
     g_flen += n;
+}
+
+/* Write the whole buffer, retrying short writes and EINTR. Returns 0 on
+   a hard error, in which case the caller must assume the terminal state
+   is unknown and redraw from scratch next time. */
+static int write_all(const char *data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t w = write(STDOUT_FILENO, data + sent, len - sent);
+        if (w > 0) { sent += (size_t)w; continue; }
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd = {STDOUT_FILENO, POLLOUT, 0};
+            int r;
+            do { r = poll(&pfd, 1, -1); } while (r < 0 && errno == EINTR);
+            if (r > 0) continue;
+        }
+        return 0;
+    }
+    return 1;
 }
 
 /* ---- terminal size, SIGWINCH ------------------------------------------- */
@@ -297,10 +319,128 @@ static void fill_cols(int x, int y, int w, const char *s) {
 static char  *g_clip = NULL;
 static size_t g_clip_cap = 0;
 
+/* ---- signal-safe terminal restore -------------------------------------- */
+
+#define WTUI_ENTER "\x1b[?1049h\x1b[?25l"
+#define WTUI_LEAVE "\x1b[0m\x1b[?25h\x1b[?1049l"
+
+static volatile sig_atomic_t g_active = 0;
+static struct sigaction g_old_sig[32];
+static int g_sig_installed[32];
+
+static void restore_terminal_raw(void) {
+    /* Only async-signal-safe calls: write and tcsetattr. */
+    const char leave[] = WTUI_LEAVE;
+    ssize_t w = write(STDOUT_FILENO, leave, sizeof leave - 1);
+    (void)w;
+    if (g_raw_on) tcsetattr(STDIN_FILENO, TCSANOW, &g_orig_term);
+}
+
+static void fatal_signal_handler(int sig) {
+    if (g_active) restore_terminal_raw();
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof dfl);
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(sig, &dfl, NULL);
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, sig);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    raise(sig);
+    _exit(128 + sig);
+}
+
+static void tstp_handler(int sig) {
+    (void)sig;
+    if (g_active) restore_terminal_raw();
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof dfl);
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(SIGTSTP, &dfl, NULL);
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGTSTP);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    raise(SIGTSTP);
+    /* Resumed by SIGCONT: reinstall and take the terminal back. The
+       caller redraws because g_need_clear is set and wtui_resized()
+       reports a change. */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = tstp_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTSTP, &sa, NULL);
+    if (g_active) {
+        if (g_raw_on) {
+            struct termios raw = g_orig_term;
+            raw.c_lflag &= ~(ECHO | ICANON);
+            raw.c_cc[VMIN] = 0;
+            raw.c_cc[VTIME] = 0;
+            tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+        }
+        const char enter[] = WTUI_ENTER;
+        ssize_t w = write(STDOUT_FILENO, enter, sizeof enter - 1);
+        (void)w;
+        g_winch_flag = 1;
+        g_resized_flag = 1;
+    }
+}
+
+static void atexit_restore(void) {
+    if (g_active) {
+        restore_terminal_raw();
+        g_active = 0;
+    }
+}
+
+static void install_signal_handlers(void) {
+    static const int fatal[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};
+    for (size_t i = 0; i < sizeof fatal / sizeof fatal[0]; i++) {
+        int sig = fatal[i];
+        if (g_sig_installed[sig]) continue;
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = fatal_signal_handler;
+        sigemptyset(&sa.sa_mask);
+        if (sigaction(sig, &sa, &g_old_sig[sig]) == 0)
+            g_sig_installed[sig] = 1;
+    }
+    if (!g_sig_installed[SIGTSTP]) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = tstp_handler;
+        sigemptyset(&sa.sa_mask);
+        if (sigaction(SIGTSTP, &sa, &g_old_sig[SIGTSTP]) == 0)
+            g_sig_installed[SIGTSTP] = 1;
+    }
+    static int atexit_done = 0;
+    if (!atexit_done) {
+        atexit(atexit_restore);
+        atexit_done = 1;
+    }
+}
+
+static void remove_signal_handlers(void) {
+    static const int sigs[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP};
+    for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
+        int sig = sigs[i];
+        if (!g_sig_installed[sig]) continue;
+        struct sigaction cur;
+        if (sigaction(sig, NULL, &cur) == 0 &&
+            (cur.sa_handler == fatal_signal_handler ||
+             cur.sa_handler == tstp_handler))
+            sigaction(sig, &g_old_sig[sig], NULL);
+        g_sig_installed[sig] = 0;
+    }
+}
+
 /* ---- lifecycle --------------------------------------------------------- */
 
 void wtui_init(void) {
     ensure_locale();
+    install_signal_handlers();
 
     if (!g_winch_installed) {
         struct sigaction sa;
@@ -331,13 +471,15 @@ void wtui_init(void) {
     g_cursor_shown  = 0;
     update_size();
 
-    const char *enter = "\x1b[?1049h\x1b[?25l";
-    (void)write(STDOUT_FILENO, enter, strlen(enter));
+    g_active = 1;
+    (void)write_all(WTUI_ENTER, sizeof WTUI_ENTER - 1);
 }
 
 void wtui_shutdown(void) {
-    const char *leave = "\x1b[0m\x1b[?25h\x1b[?1049l";
-    (void)write(STDOUT_FILENO, leave, strlen(leave));
+    if (!g_active) return;
+    g_active = 0;
+    (void)write_all(WTUI_LEAVE, sizeof WTUI_LEAVE - 1);
+    remove_signal_handlers();
 
     if (g_raw_on) {
         tcsetattr(STDIN_FILENO, TCSANOW, &g_orig_term);
@@ -575,19 +717,19 @@ void wtui_present(void) {
 
     g_flen = 0;
 
-    if (g_need_clear) {
+    int clearing = g_need_clear;
+    if (clearing) {
         buf_str("\x1b[0m\x1b[2J");
         g_emit_fg   = -1;
         g_emit_bg   = -1;
         g_emit_attr = 0;
         memset(g_prev, 0, (size_t)g_grid_w * (size_t)g_grid_h * sizeof(Cell));
-        g_need_clear = 0;
     }
 
     const int W = g_grid_w;
     const int H = g_grid_h;
     char tmp[32];
-    int drew = g_need_clear;
+    int drew = clearing;
 
     for (int y = 0; y < H; y++) {
         int x = 0;
@@ -621,8 +763,6 @@ void wtui_present(void) {
                 }
             }
 
-            memcpy(&g_prev[row + (size_t)sx], &g_grid[row + (size_t)sx],
-                   (size_t)(ex - sx) * sizeof(Cell));
             x = ex;
         }
     }
@@ -651,6 +791,26 @@ void wtui_present(void) {
         g_cursor_emit_y = -1;
     }
 
-    if (g_flen > 0) (void)write(STDOUT_FILENO, g_frame, g_flen);
+    if (g_flen == 0) {
+        g_need_clear = 0;
+        return;
+    }
+    if (write_all(g_frame, g_flen)) {
+        /* The frame reached the terminal whole: it is the new baseline
+           for the diff. */
+        memcpy(g_prev, g_grid,
+               (size_t)g_grid_w * (size_t)g_grid_h * sizeof(Cell));
+        g_need_clear = 0;
+    } else {
+        /* Partial or failed write: terminal state is unknown. Forget
+           the baseline so the next frame clears and redraws fully. */
+        g_need_clear = 1;
+        g_emit_fg = -1;
+        g_emit_bg = -1;
+        g_emit_attr = 0;
+        g_cursor_shown = 0;
+        g_cursor_emit_x = -1;
+        g_cursor_emit_y = -1;
+    }
     g_flen = 0;
 }
