@@ -540,25 +540,141 @@ void wtui_shutdown(void) {
 
 /* ---- input ------------------------------------------------------------- */
 
-int wtui_key(void) {
-    unsigned char c = 0;
-    if (read(STDIN_FILENO, &c, 1) <= 0) return WTUI_KEY_NONE;
-    if (c == 27) {
-        unsigned char seq[2] = {0, 0};
-        if (read(STDIN_FILENO, &seq[0], 1) <= 0) return WTUI_KEY_ESC;
-        if (read(STDIN_FILENO, &seq[1], 1) <= 0) return WTUI_KEY_NONE;
-        if (seq[0] == '[' || seq[0] == 'O') {
-            if (seq[1] == 'A') return WTUI_KEY_UP;
-            if (seq[1] == 'B') return WTUI_KEY_DOWN;
-            if (seq[1] == 'C') return WTUI_KEY_RIGHT;
-            if (seq[1] == 'D') return WTUI_KEY_LEFT;
+/* ---- input ---------------------------------------------------------------
+   Bytes are buffered and escape sequences are parsed as a whole, so an
+   arrow key split across two reads still arrives as one key. A lone ESC
+   is only reported after a short wait for a possible continuation, and
+   an incomplete sequence stays buffered instead of decaying into ESC. */
+
+static unsigned char g_inbuf[4096];
+static size_t g_in_pos = 0, g_in_len = 0;
+
+/* Append whatever is available. Waits up to timeout_ms for the first byte. */
+static int fill_input(int timeout_ms) {
+    if (g_in_pos > 0) {
+        memmove(g_inbuf, g_inbuf + g_in_pos, g_in_len - g_in_pos);
+        g_in_len -= g_in_pos;
+        g_in_pos = 0;
+    }
+    if (g_in_len >= sizeof g_inbuf) return 1;
+    struct pollfd pfd = {STDIN_FILENO, POLLIN, 0};
+    int r;
+    do { r = poll(&pfd, 1, timeout_ms); } while (r < 0 && errno == EINTR);
+    if (r <= 0 || !(pfd.revents & (POLLIN | POLLHUP))) return g_in_len > 0;
+    ssize_t n = read(STDIN_FILENO, g_inbuf + g_in_len,
+                     sizeof g_inbuf - g_in_len);
+    if (n > 0) g_in_len += (size_t)n;
+    return g_in_len > 0;
+}
+
+static int csi_tilde_key(int code) {
+    switch (code) {
+        case 1: case 7: return WTUI_KEY_HOME;
+        case 2: return WTUI_KEY_INS;
+        case 3: return WTUI_KEY_DEL;
+        case 4: case 8: return WTUI_KEY_END;
+        case 5: return WTUI_KEY_PGUP;
+        case 6: return WTUI_KEY_PGDN;
+        case 11: return WTUI_KEY_F1;
+        case 12: return WTUI_KEY_F2;
+        case 13: return WTUI_KEY_F3;
+        case 14: return WTUI_KEY_F4;
+        case 15: return WTUI_KEY_F5;
+        case 17: return WTUI_KEY_F6;
+        case 18: return WTUI_KEY_F7;
+        case 19: return WTUI_KEY_F8;
+        case 20: return WTUI_KEY_F9;
+        case 21: return WTUI_KEY_F10;
+        case 23: return WTUI_KEY_F11;
+        case 24: return WTUI_KEY_F12;
+        default: return WTUI_KEY_NONE;
+    }
+}
+
+static int csi_final_key(unsigned char final, int first_param) {
+    switch (final) {
+        case 'A': return WTUI_KEY_UP;
+        case 'B': return WTUI_KEY_DOWN;
+        case 'C': return WTUI_KEY_RIGHT;
+        case 'D': return WTUI_KEY_LEFT;
+        case 'H': return WTUI_KEY_HOME;
+        case 'F': return WTUI_KEY_END;
+        case 'Z': return WTUI_KEY_SHIFT_TAB;
+        case 'P': return WTUI_KEY_F1;
+        case 'Q': return WTUI_KEY_F2;
+        case 'R': return WTUI_KEY_F3;
+        case 'S': return WTUI_KEY_F4;
+        case '~': return csi_tilde_key(first_param);
+        default: return WTUI_KEY_NONE;
+    }
+}
+
+/* Parse the sequence at g_in_pos (starting with ESC). Returns a key and
+   consumes it, WTUI_KEY_NONE for a complete but unknown sequence, or
+   -1 when more bytes are needed. */
+static int parse_escape(void) {
+    size_t avail = g_in_len - g_in_pos;
+    if (avail < 2) return -1;
+    unsigned char kind = g_inbuf[g_in_pos + 1];
+    if (kind == 'O') {
+        if (avail < 3) return -1;
+        int key = csi_final_key(g_inbuf[g_in_pos + 2], 0);
+        g_in_pos += 3;
+        return key;
+    }
+    if (kind != '[') {
+        /* Alt+key, or ESC ESC for a plain Escape. */
+        g_in_pos += 2;
+        if (kind == 27) return WTUI_KEY_ESC;
+        return WTUI_KEY_ALT_BASE + kind;
+    }
+    size_t i = g_in_pos + 2;
+    int first_param = 0, have_param = 0;
+    while (i < g_in_len && g_inbuf[i] >= 0x30 && g_inbuf[i] <= 0x3F) {
+        if (g_inbuf[i] >= '0' && g_inbuf[i] <= '9' && !have_param) {
+            first_param = first_param * 10 + (g_inbuf[i] - '0');
+        } else if (g_inbuf[i] == ';') {
+            have_param = 1;
         }
-        unsigned char dump = 0;
-        while (read(STDIN_FILENO, &dump, 1) > 0) {}
+        i++;
+    }
+    while (i < g_in_len && g_inbuf[i] >= 0x20 && g_inbuf[i] <= 0x2F) i++;
+    if (i >= g_in_len) {
+        /* Incomplete. Give up only if it is absurdly long. */
+        if (avail > 64) { g_in_pos = g_in_len; return WTUI_KEY_NONE; }
+        return -1;
+    }
+    unsigned char final = g_inbuf[i];
+    if (final < 0x40 || final > 0x7E) {
+        g_in_pos = i + 1;
         return WTUI_KEY_NONE;
     }
-    if (c == '\n' || c == '\r') return WTUI_KEY_ENTER;
-    return (int)c;
+    int key = csi_final_key(final, first_param);
+    g_in_pos = i + 1;
+    return key;
+}
+
+int wtui_key(void) {
+    if (g_in_pos >= g_in_len && !fill_input(0)) return WTUI_KEY_NONE;
+    unsigned char c = g_inbuf[g_in_pos];
+    if (c != 27) {
+        g_in_pos++;
+        if (c == '\n' || c == '\r') return WTUI_KEY_ENTER;
+        return (int)c;
+    }
+    /* ESC: wait briefly for the rest of a sequence before deciding
+       this was the Escape key on its own. */
+    if (g_in_len - g_in_pos < 2) fill_input(25);
+    if (g_in_len - g_in_pos < 2) {
+        g_in_pos++;
+        return WTUI_KEY_ESC;
+    }
+    int key = parse_escape();
+    if (key >= 0) return key;
+    fill_input(25);
+    key = parse_escape();
+    if (key >= 0) return key;
+    return WTUI_KEY_NONE; /* incomplete sequence stays buffered */
 }
 
 /* ---- drawing state ----------------------------------------------------- */

@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int fails = 0;
@@ -79,6 +81,52 @@ int main(void) {
     frame = capture(present_only);
     CHECK(frame[0] == '\0');
     free(frame);
+
+    /* Input: sequences split across reads stay whole. */
+    int pipefd[2];
+    CHECK(pipe(pipefd) == 0);
+    int saved_in = dup(STDIN_FILENO);
+    dup2(pipefd[0], STDIN_FILENO);
+    close(pipefd[0]);
+    int wfd = pipefd[1];
+
+    CHECK(write(wfd, "\x1b[A", strlen("\x1b[A")) == (ssize_t)strlen("\x1b[A"));
+    CHECK(wtui_key() == WTUI_KEY_UP);
+    CHECK(write(wfd, "\x1b[5~\x1b[H\x1b[Z\x1b[15~", strlen("\x1b[5~\x1b[H\x1b[Z\x1b[15~")) == (ssize_t)strlen("\x1b[5~\x1b[H\x1b[Z\x1b[15~"));
+    CHECK(wtui_key() == WTUI_KEY_PGUP);
+    CHECK(wtui_key() == WTUI_KEY_HOME);
+    CHECK(wtui_key() == WTUI_KEY_SHIFT_TAB);
+    CHECK(wtui_key() == WTUI_KEY_F5);
+    CHECK(write(wfd, "\x1bx", strlen("\x1bx")) == (ssize_t)strlen("\x1bx"));
+    CHECK(wtui_key() == WTUI_KEY_ALT_BASE + 'x');
+    /* Unknown sequence is consumed, the next key still works. */
+    CHECK(write(wfd, "\x1b[999~q", strlen("\x1b[999~q")) == (ssize_t)strlen("\x1b[999~q"));
+    CHECK(wtui_key() == WTUI_KEY_NONE);
+    CHECK(wtui_key() == 'q');
+    /* Arrow split in two writes a few ms apart: not Escape. */
+    CHECK(write(wfd, "\x1b", strlen("\x1b")) == (ssize_t)strlen("\x1b"));
+    pid_t pid = fork();
+    if (pid == 0) {
+        struct timespec ts = {0, 5000000}; nanosleep(&ts, NULL);
+        if (write(wfd, "[B", 2) != 2) _exit(1);
+        _exit(0);
+    }
+    CHECK(wtui_key() == WTUI_KEY_DOWN);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    /* Incomplete sequence: NONE for now, completes on the next call. */
+    CHECK(write(wfd, "\x1b[", strlen("\x1b[")) == (ssize_t)strlen("\x1b["));
+    CHECK(wtui_key() == WTUI_KEY_NONE);
+    CHECK(write(wfd, "C", strlen("C")) == (ssize_t)strlen("C"));
+    CHECK(wtui_key() == WTUI_KEY_RIGHT);
+    /* Lone Escape. */
+    CHECK(write(wfd, "\x1b", strlen("\x1b")) == (ssize_t)strlen("\x1b"));
+    CHECK(wtui_key() == WTUI_KEY_ESC);
+    CHECK(wtui_key() == WTUI_KEY_NONE);
+
+    dup2(saved_in, STDIN_FILENO);
+    close(saved_in);
+    close(wfd);
 
     wtui_shutdown();
     if (fails) {

@@ -10,7 +10,27 @@ enum {
     WTUI_KEY_UP    = 1001,
     WTUI_KEY_DOWN  = 1002,
     WTUI_KEY_RIGHT = 1003,
-    WTUI_KEY_LEFT  = 1004
+    WTUI_KEY_LEFT  = 1004,
+    WTUI_KEY_HOME  = 1005,
+    WTUI_KEY_END   = 1006,
+    WTUI_KEY_PGUP  = 1007,
+    WTUI_KEY_PGDN  = 1008,
+    WTUI_KEY_DEL   = 1009,
+    WTUI_KEY_INS   = 1010,
+    WTUI_KEY_F1    = 1011,
+    WTUI_KEY_F2    = 1012,
+    WTUI_KEY_F3    = 1013,
+    WTUI_KEY_F4    = 1014,
+    WTUI_KEY_F5    = 1015,
+    WTUI_KEY_F6    = 1016,
+    WTUI_KEY_F7    = 1017,
+    WTUI_KEY_F8    = 1018,
+    WTUI_KEY_F9    = 1019,
+    WTUI_KEY_F10   = 1020,
+    WTUI_KEY_F11   = 1021,
+    WTUI_KEY_F12   = 1022,
+    WTUI_KEY_SHIFT_TAB = 1023,
+    WTUI_KEY_ALT_BASE  = 2000  /* Alt+key arrives as WTUI_KEY_ALT_BASE + byte */
 };
 
 void wtui_init(void);
