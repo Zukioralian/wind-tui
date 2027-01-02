@@ -20,9 +20,14 @@
 #define ATTR_DIM       2u
 #define ATTR_UNDERLINE 4u
 #define ATTR_REVERSE   8u
+/* Underline style lives in bits 4..6: 1 straight, 2 double, 3 curly,
+   4 dotted, 5 dashed. 0 means the plain ATTR_UNDERLINE bit decides. */
+#define ATTR_UL_SHIFT  4
+#define ATTR_UL_MASK   (7u << ATTR_UL_SHIFT)
 
 static int      g_cur_fg   = 0;
 static int      g_cur_bg   = 0;
+static int      g_cur_ul   = 0; /* underline color, same encoding as fg */
 static unsigned g_cur_attr = 0;
 
 /* ---- output buffer ------------------------------------------------------ */
@@ -311,6 +316,7 @@ typedef struct {
     unsigned char  attr;
     int fg;               /* 0 = default, 1..256 = palette+1, else 0x1000000|rgb */
     int bg;
+    int ul;               /* underline color, same encoding */
 } Cell;
 
 static Cell *g_grid = NULL;   /* frame being drawn */
@@ -322,6 +328,7 @@ static int   g_need_clear = 1;
 /* actual terminal state tracked for the emitter */
 static int g_emit_fg   = 0;
 static int g_emit_bg   = 0;
+static int g_emit_ul   = 0;
 static unsigned g_emit_attr = 0;
 
 static int g_cursor_x = -1;
@@ -379,6 +386,7 @@ static void put_cell(int x, int y, const unsigned char *bytes, int n, int w) {
     c->attr = (unsigned char)g_cur_attr;
     c->fg   = g_cur_fg;
     c->bg   = g_cur_bg;
+    c->ul   = g_cur_ul;
     if (w == 2) {
         Cell *c2 = c + 1;
         memset(c2, 0, sizeof *c2);
@@ -386,6 +394,7 @@ static void put_cell(int x, int y, const unsigned char *bytes, int n, int w) {
         c2->attr = c->attr;
         c2->fg   = c->fg;
         c2->bg   = c->bg;
+        c2->ul   = c->ul;
     }
 }
 
@@ -432,6 +441,7 @@ static size_t g_clip_cap = 0;
 static volatile sig_atomic_t g_active = 0;
 static volatile sig_atomic_t g_mouse_on = 0;
 static volatile sig_atomic_t g_paste_on = 0;
+static volatile sig_atomic_t g_kitty_on = 0;
 static struct sigaction g_old_sig[32];
 static int g_sig_installed[32];
 
@@ -444,6 +454,11 @@ static void restore_terminal_raw(void) {
     }
     if (g_paste_on) {
         const char off[] = "\x1b[?2004l";
+        ssize_t w = write(STDOUT_FILENO, off, sizeof off - 1);
+        (void)w;
+    }
+    if (g_kitty_on) {
+        const char off[] = "\x1b[<u";
         ssize_t w = write(STDOUT_FILENO, off, sizeof off - 1);
         (void)w;
     }
@@ -507,6 +522,11 @@ static void tstp_handler(int sig) {
         }
         if (g_paste_on) {
             const char on[] = "\x1b[?2004h";
+            w = write(STDOUT_FILENO, on, sizeof on - 1);
+            (void)w;
+        }
+        if (g_kitty_on) {
+            const char on[] = "\x1b[>1u";
             w = write(STDOUT_FILENO, on, sizeof on - 1);
             (void)w;
         }
@@ -590,6 +610,7 @@ void wtui_init(void) {
 
     g_cur_fg   = 0;
     g_cur_bg   = 0;
+    g_cur_ul   = 0;
     g_cur_attr = 0;
     g_need_clear    = 1;
     g_resized_flag  = 0;
@@ -602,6 +623,7 @@ void wtui_init(void) {
     (void)write_all(WTUI_ENTER, sizeof WTUI_ENTER - 1);
     if (g_mouse_on) (void)write_all("\x1b[?1000h\x1b[?1006h", 16);
     if (g_paste_on) (void)write_all("\x1b[?2004h", 8);
+    if (g_kitty_on) (void)write_all("\x1b[>1u", 5);
 }
 
 void wtui_shutdown(void) {
@@ -609,6 +631,7 @@ void wtui_shutdown(void) {
     g_active = 0;
     if (g_mouse_on) (void)write_all("\x1b[?1006l\x1b[?1000l", 16);
     if (g_paste_on) (void)write_all("\x1b[?2004l", 8);
+    if (g_kitty_on) (void)write_all("\x1b[<u", 4);
     (void)write_all(WTUI_LEAVE, sizeof WTUI_LEAVE - 1);
     remove_signal_handlers();
 
@@ -635,6 +658,7 @@ void wtui_shutdown(void) {
     g_cursor_emit_y = -1;
     g_emit_fg = 0;
     g_emit_bg = 0;
+    g_emit_ul = 0;
     g_emit_attr = 0;
     g_flen = 0;
 }
@@ -672,6 +696,25 @@ void wtui_set_bracketed_paste(int on) {
 
 const char *wtui_paste_text(void) { return g_paste ? g_paste : ""; }
 int wtui_paste_truncated(void)    { return g_paste_truncated; }
+
+/* Kitty keyboard protocol, disambiguate flag only: Ctrl+I stops looking
+   like Tab, modified keys arrive as CSI codepoint;modifiers u.
+   wtui_key_modifiers() returns the modifier bits of the last key:
+   1 shift, 2 alt, 4 ctrl, 8 super, 16 hyper, 32 meta, 64 caps, 128 num.
+   wtui_key_codepoint() is the Unicode codepoint for CSI u keys. */
+static int g_key_modifiers = 0;
+static int g_key_codepoint = 0;
+
+void wtui_set_kitty_keyboard(int on) {
+    on = on ? 1 : 0;
+    if (on == g_kitty_on) return;
+    g_kitty_on = on;
+    if (g_active)
+        (void)write_all(on ? "\x1b[>1u" : "\x1b[<u", on ? 5 : 4);
+}
+
+int wtui_key_modifiers(void) { return g_key_modifiers; }
+int wtui_key_codepoint(void) { return g_key_codepoint; }
 
 static void paste_append(const unsigned char *data, size_t n) {
     if (g_paste_len + n + 1 > g_paste_cap) {
@@ -779,6 +822,8 @@ static int parse_escape(void) {
         /* Alt+key, or ESC ESC for a plain Escape. */
         g_in_pos += 2;
         if (kind == 27) return WTUI_KEY_ESC;
+        g_key_modifiers = 2;
+        g_key_codepoint = kind;
         return WTUI_KEY_ALT_BASE + kind;
     }
     size_t i = g_in_pos + 2;
@@ -806,15 +851,19 @@ static int parse_escape(void) {
         g_in_pos = j + 1;
         return WTUI_KEY_MOUSE;
     }
-    int first_param = 0, have_param = 0;
+    int params[4] = {0, 0, 0, 0};
+    int param_idx = 0;
     while (i < g_in_len && g_inbuf[i] >= 0x30 && g_inbuf[i] <= 0x3F) {
-        if (g_inbuf[i] >= '0' && g_inbuf[i] <= '9' && !have_param) {
-            first_param = first_param * 10 + (g_inbuf[i] - '0');
-        } else if (g_inbuf[i] == ';') {
-            have_param = 1;
+        unsigned char ch = g_inbuf[i];
+        if (ch >= '0' && ch <= '9') {
+            if (param_idx < 4 && params[param_idx] < 100000000)
+                params[param_idx] = params[param_idx] * 10 + (ch - '0');
+        } else if (ch == ';' || ch == ':') {
+            if (param_idx < 4) param_idx++;
         }
         i++;
     }
+    int first_param = params[0];
     while (i < g_in_len && g_inbuf[i] >= 0x20 && g_inbuf[i] <= 0x2F) i++;
     if (i >= g_in_len) {
         /* Incomplete. Give up only if it is absurdly long. */
@@ -826,8 +875,21 @@ static int parse_escape(void) {
         g_in_pos = i + 1;
         return WTUI_KEY_NONE;
     }
-    int key = csi_final_key(final, first_param);
     g_in_pos = i + 1;
+    if (final == 'u') {
+        /* Kitty keyboard: CSI codepoint ; modifiers [: event] u */
+        int cp = params[0];
+        g_key_codepoint = cp;
+        g_key_modifiers = params[1] > 0 ? params[1] - 1 : 0;
+        if (cp == 27) return WTUI_KEY_ESC;
+        if (cp == 13) return WTUI_KEY_ENTER;
+        if (cp == 9) return WTUI_KEY_TAB;
+        if (cp == 127) return WTUI_KEY_BS;
+        if (cp >= 32 && cp < 0x110000) return cp;
+        return WTUI_KEY_KITTY_BASE + cp;
+    }
+    if (params[1] > 0) g_key_modifiers = params[1] - 1;
+    int key = csi_final_key(final, first_param);
     if (final == '~' && first_param == 200) {
         g_in_paste = 1;
         g_paste_len = 0;
@@ -873,6 +935,8 @@ int wtui_key(void) {
         if (g_in_pos >= g_in_len && !fill_input(0)) return WTUI_KEY_NONE;
         unsigned char c = g_inbuf[g_in_pos];
         if (c != 27) {
+            g_key_modifiers = 0;
+            g_key_codepoint = c;
             g_in_pos++;
             if (c == '\n' || c == '\r') return WTUI_KEY_ENTER;
             return (int)c;
@@ -934,12 +998,35 @@ void wtui_color_rgb(int fr, int fg, int fb, int br, int bg, int bb) {
 
 void wtui_bold(void)      { g_cur_attr |= ATTR_BOLD; }
 void wtui_dim(void)       { g_cur_attr |= ATTR_DIM; }
-void wtui_underline(void) { g_cur_attr |= ATTR_UNDERLINE; }
+void wtui_underline(void) {
+    g_cur_attr |= ATTR_UNDERLINE;
+    g_cur_attr &= ~ATTR_UL_MASK;
+}
+
+/* style: 0 none, 1 straight, 2 double, 3 curly (wave), 4 dotted, 5 dashed.
+   Terminals without styled underlines fall back to a plain one. */
+void wtui_underline_style(int style) {
+    if (style <= 0) {
+        g_cur_attr &= ~(ATTR_UNDERLINE | ATTR_UL_MASK);
+        return;
+    }
+    if (style > 5) style = 5;
+    g_cur_attr |= ATTR_UNDERLINE;
+    g_cur_attr = (g_cur_attr & ~ATTR_UL_MASK) |
+                 ((unsigned)style << ATTR_UL_SHIFT);
+}
+
+void wtui_underline_wave(void) { wtui_underline_style(3); }
+void wtui_underline_color(int idx) { g_cur_ul = encode_palette(idx); }
+void wtui_underline_color_rgb(int r, int g, int b) {
+    g_cur_ul = encode_rgb(r, g, b);
+}
 void wtui_reverse(void)   { g_cur_attr |= ATTR_REVERSE; }
 
 void wtui_reset(void) {
     g_cur_fg   = 0;
     g_cur_bg   = 0;
+    g_cur_ul   = 0;
     g_cur_attr = 0;
 }
 
@@ -1077,15 +1164,34 @@ static int cell_eq(const Cell *a, const Cell *b) {
            a->attr == b->attr &&
            a->fg == b->fg &&
            a->bg == b->bg &&
+           a->ul == b->ul &&
            memcmp(a->g, b->g, sizeof a->g) == 0;
 }
 
-static void emit_attrs(int fg, int bg, unsigned attr) {
-    if (fg == g_emit_fg && bg == g_emit_bg && attr == g_emit_attr) return;
+static void emit_attrs(int fg, int bg, int ul, unsigned attr) {
+    if (fg == g_emit_fg && bg == g_emit_bg && ul == g_emit_ul &&
+        attr == g_emit_attr) return;
     buf_str("\x1b[0m");
     if (attr & ATTR_BOLD)      buf_str("\x1b[1m");
     if (attr & ATTR_DIM)       buf_str("\x1b[2m");
-    if (attr & ATTR_UNDERLINE) buf_str("\x1b[4m");
+    if (attr & ATTR_UNDERLINE) {
+        unsigned style = (attr & ATTR_UL_MASK) >> ATTR_UL_SHIFT;
+        if (style >= 1 && style <= 5) {
+            char tmp[16];
+            int n = snprintf(tmp, sizeof tmp, "\x1b[4:%um", style);
+            if (n > 0) buf_fmt(tmp, (size_t)n);
+        } else {
+            buf_str("\x1b[4m");
+        }
+        char tmp[48];
+        int n = 0;
+        if (ul >= 0x1000000)
+            n = snprintf(tmp, sizeof tmp, "\x1b[58;2;%d;%d;%dm",
+                         (ul >> 16) & 0xFF, (ul >> 8) & 0xFF, ul & 0xFF);
+        else if (ul > 0)
+            n = snprintf(tmp, sizeof tmp, "\x1b[58;5;%dm", ul - 1);
+        if (n > 0) buf_fmt(tmp, (size_t)n);
+    }
     if (attr & ATTR_REVERSE)   buf_str("\x1b[7m");
     char tmp[48];
     int n;
@@ -1107,6 +1213,7 @@ static void emit_attrs(int fg, int bg, unsigned attr) {
     }
     g_emit_fg   = fg;
     g_emit_bg   = bg;
+    g_emit_ul   = ul;
     g_emit_attr = attr;
 }
 
@@ -1121,6 +1228,7 @@ void wtui_present(void) {
         buf_str("\x1b[0m\x1b[2J");
         g_emit_fg   = 0;
         g_emit_bg   = 0;
+        g_emit_ul   = 0;
         g_emit_attr = 0;
         memset(g_prev, 0, (size_t)g_grid_w * (size_t)g_grid_h * sizeof(Cell));
     }
@@ -1152,7 +1260,7 @@ void wtui_present(void) {
             for (int i = sx; i < ex; i++) {
                 Cell *c = &g_grid[row + (size_t)i];
                 if (c->cont) continue;
-                emit_attrs(c->fg, c->bg, c->attr);
+                emit_attrs(c->fg, c->bg, c->ul, c->attr);
                 if (c->gw == 0 || c->g[0] == 0) {
                     buf_str(" ");
                 } else {
@@ -1204,6 +1312,7 @@ void wtui_present(void) {
         g_need_clear = 1;
         g_emit_fg = -1;
         g_emit_bg = -1;
+        g_emit_ul = -1;
         g_emit_attr = 0;
         g_cursor_shown = 0;
         g_cursor_emit_x = -1;

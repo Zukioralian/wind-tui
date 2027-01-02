@@ -45,6 +45,13 @@ functions = [
   {name="wtui_menuitem", symbol="wtui_menuitem", params=["int", "int", "int", "const char*", "int"], result="void", args=[{index=4, policy="borrow_cstr"}], threading="main_only"},
   {name="wtui_cursor", symbol="wtui_cursor", params=["int", "int"], result="void", threading="main_only"},
   {name="wtui_present", symbol="wtui_present", params=[], result="void", threading="main_only"},
+  {name="wtui_set_kitty_keyboard", symbol="wtui_set_kitty_keyboard", params=["int"], result="void", threading="main_only"},
+  {name="wtui_key_modifiers", symbol="wtui_key_modifiers", params=[], result="int", threading="main_only"},
+  {name="wtui_key_codepoint", symbol="wtui_key_codepoint", params=[], result="int", threading="main_only"},
+  {name="wtui_underline_style", symbol="wtui_underline_style", params=["int"], result="void", threading="main_only"},
+  {name="wtui_underline_wave", symbol="wtui_underline_wave", params=[], result="void", threading="main_only"},
+  {name="wtui_underline_color", symbol="wtui_underline_color", params=["int"], result="void", threading="main_only"},
+  {name="wtui_underline_color_rgb", symbol="wtui_underline_color_rgb", params=["int", "int", "int"], result="void", threading="main_only"},
 ]
 
 [[native.providers]]

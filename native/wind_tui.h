@@ -32,7 +32,8 @@ enum {
     WTUI_KEY_SHIFT_TAB = 1023,
     WTUI_KEY_MOUSE = 1100,
     WTUI_KEY_PASTE = 1101,
-    WTUI_KEY_ALT_BASE  = 2000  /* Alt+key arrives as WTUI_KEY_ALT_BASE + byte */
+    WTUI_KEY_ALT_BASE  = 2000, /* Alt+key arrives as WTUI_KEY_ALT_BASE + byte */
+    WTUI_KEY_KITTY_BASE = 100000 /* kitty functional keys: base + codepoint */
 };
 
 void wtui_init(void);
@@ -47,6 +48,9 @@ int  wtui_mouse_y(void);
 int  wtui_mouse_button(void);
 int  wtui_mouse_pressed(void);
 void wtui_set_bracketed_paste(int on);
+void wtui_set_kitty_keyboard(int on);
+int  wtui_key_modifiers(void);
+int  wtui_key_codepoint(void);
 const char *wtui_paste_text(void);
 int  wtui_paste_truncated(void);
 
@@ -61,6 +65,10 @@ void wtui_color_rgb(int fr, int fg, int fb, int br, int bg, int bb);
 void wtui_bold(void);
 void wtui_dim(void);
 void wtui_underline(void);
+void wtui_underline_style(int style); /* 0 none 1 straight 2 double 3 wave 4 dotted 5 dashed */
+void wtui_underline_wave(void);
+void wtui_underline_color(int idx);
+void wtui_underline_color_rgb(int r, int g, int b);
 void wtui_reverse(void);
 void wtui_reset(void);
 void wtui_text(int x, int y, const char *s);

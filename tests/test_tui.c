@@ -54,6 +54,15 @@ static void draw_cluster(void) {
     wtui_present();
 }
 
+static void draw_wave(void) {
+    wtui_clear();
+    wtui_underline_wave();
+    wtui_underline_color_rgb(255, 0, 0);
+    wtui_text(0, 0, "typo");
+    wtui_reset();
+    wtui_present();
+}
+
 static void present_only(void) {
     wtui_present();
 }
@@ -154,6 +163,16 @@ int main(void) {
     CHECK(strcmp(wtui_paste_text(), "hello \x1b[31m not a key tail") == 0);
     CHECK(wtui_paste_truncated() == 0);
     CHECK(wtui_key() == 'z');
+    /* Kitty keyboard sequences and modified arrows. */
+    const char *kitty = "\x1b[105;5u\x1b[1;5A\x1b[27u\x1b[57364u";
+    CHECK(write(wfd, kitty, strlen(kitty)) == (ssize_t)strlen(kitty));
+    CHECK(wtui_key() == 'i');
+    CHECK(wtui_key_modifiers() == 4);
+    CHECK(wtui_key_codepoint() == 105);
+    CHECK(wtui_key() == WTUI_KEY_UP);
+    CHECK(wtui_key_modifiers() == 4);
+    CHECK(wtui_key() == WTUI_KEY_ESC);
+    CHECK(wtui_key() == WTUI_KEY_KITTY_BASE + 57364);
     /* Lone Escape. */
     CHECK(write(wfd, "\x1b", strlen("\x1b")) == (ssize_t)strlen("\x1b"));
     CHECK(wtui_key() == WTUI_KEY_ESC);
@@ -168,6 +187,11 @@ int main(void) {
     CHECK(strstr(frame, "e\xcc\x81\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9x") != NULL);
     CHECK(strstr(frame, "\x1b[38;5;255m") != NULL);
     CHECK(strstr(frame, "38;5;999") == NULL);
+    free(frame);
+
+    frame = capture(draw_wave);
+    CHECK(strstr(frame, "\x1b[4:3m") != NULL);
+    CHECK(strstr(frame, "\x1b[58;2;255;0;0m") != NULL);
     free(frame);
 
     wtui_shutdown();
