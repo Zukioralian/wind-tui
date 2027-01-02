@@ -63,6 +63,18 @@ static void draw_wave(void) {
     wtui_present();
 }
 
+static void draw_widgets(void) {
+    wtui_clear();
+    wtui_list_draw(0, 0, 12, 3, 9, 0);
+    wtui_table_draw(0, 4, 20, 4, 0, 0);
+    wtui_tree_draw(0, 9, 20, 3, 0, 0);
+    wtui_progress_text(0, 13, 14, 1, 2);
+    wtui_spinner(0, 14, 3);
+    wtui_input_set("hello");
+    wtui_input_draw(0, 15, 10, 1);
+    wtui_present();
+}
+
 static void present_only(void) {
     wtui_present();
 }
@@ -97,6 +109,43 @@ int main(void) {
     wtui_layout_compute(100);
     CHECK(wtui_layout_size(0) == 8);
     CHECK(wtui_layout_size(1) == 92);
+
+    /* Widgets: scroll math, input editing, tree visibility. */
+    CHECK(wtui_scroll_offset(0, 0, 5, 20) == 0);
+    CHECK(wtui_scroll_offset(7, 0, 5, 20) == 3);
+    CHECK(wtui_scroll_offset(19, 0, 5, 20) == 15);
+    CHECK(wtui_scroll_offset(2, 10, 5, 20) == 2);
+    wtui_input_clear();
+    CHECK(wtui_input_key('h') == 1);
+    CHECK(wtui_input_key('i') == 1);
+    CHECK(strcmp(wtui_input_text(), "hi") == 0);
+    CHECK(wtui_input_key(WTUI_KEY_LEFT) == 1);
+    CHECK(wtui_input_key('!') == 1);
+    CHECK(strcmp(wtui_input_text(), "h!i") == 0);
+    CHECK(wtui_input_key(WTUI_KEY_BS) == 1);
+    CHECK(strcmp(wtui_input_text(), "hi") == 0);
+    CHECK(wtui_input_key(WTUI_KEY_ENTER) == 2);
+    wtui_input_set("a\xd0\xb1" "c"); /* a + cyrillic be + c */
+    CHECK(wtui_input_key(WTUI_KEY_BS) == 1);
+    CHECK(wtui_input_key(WTUI_KEY_BS) == 1);
+    CHECK(strcmp(wtui_input_text(), "a") == 0);
+    wtui_tree_clear();
+    wtui_tree_add(0, "root", 0, 1);
+    wtui_tree_add(1, "child", 0, 0);
+    wtui_tree_add(0, "other", 0, 0);
+    CHECK(wtui_tree_visible_count() == 2);
+    CHECK(wtui_tree_toggle(0) == 1);
+    CHECK(wtui_tree_visible_count() == 3);
+    wtui_list_clear();
+    for (int i = 0; i < 10; i++) wtui_list_add("item");
+    CHECK(wtui_list_count() == 10);
+    wtui_table_clear();
+    wtui_table_add_cell("name");
+    wtui_table_add_cell("size");
+    wtui_table_add_row();
+    wtui_table_add_cell("a.txt");
+    wtui_table_add_cell("12");
+    CHECK(wtui_table_rows() == 2);
 
     wtui_init();
     char *frame = capture(draw_evil);
@@ -207,6 +256,13 @@ int main(void) {
     CHECK(strstr(frame, "e\xcc\x81\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9x") != NULL);
     CHECK(strstr(frame, "\x1b[38;5;255m") != NULL);
     CHECK(strstr(frame, "38;5;999") == NULL);
+    free(frame);
+
+    frame = capture(draw_widgets);
+    CHECK(strstr(frame, "item") != NULL);
+    CHECK(strstr(frame, "name") != NULL);
+    CHECK(strstr(frame, "root") != NULL);
+    CHECK(strstr(frame, "50%") != NULL);
     free(frame);
 
     frame = capture(draw_wave);

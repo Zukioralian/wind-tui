@@ -1443,3 +1443,501 @@ int wtui_layout_size(int index) {
     if (index < 0 || index >= g_layout_len) return 0;
     return g_layout[index].size;
 }
+
+/* ---- widgets -------------------------------------------------------------
+   Builders keep their items in the library, the caller keeps the
+   selection. Draw calls only write cells; wtui_present() stays the
+   single place that talks to the terminal. */
+
+static char *xstrdup(const char *s) {
+    size_t n = strlen(s ? s : "") + 1;
+    char *p = malloc(n);
+    if (p) memcpy(p, s ? s : "", n);
+    return p;
+}
+
+/* Scroll offset that keeps selected inside a window of height rows. */
+int wtui_scroll_offset(int selected, int offset, int height, int count) {
+    if (height <= 0 || count <= 0) return 0;
+    if (selected < 0) selected = 0;
+    if (selected >= count) selected = count - 1;
+    if (offset < 0) offset = 0;
+    if (selected < offset) offset = selected;
+    if (selected >= offset + height) offset = selected - height + 1;
+    if (offset > count - height) offset = count - height;
+    if (offset < 0) offset = 0;
+    return offset;
+}
+
+/* List with scrolling and a scrollbar on the right edge. */
+#define WTUI_LIST_MAX 512
+static char *g_list[WTUI_LIST_MAX];
+static int g_list_len = 0;
+
+void wtui_list_clear(void) {
+    for (int i = 0; i < g_list_len; i++) free(g_list[i]);
+    g_list_len = 0;
+}
+
+int wtui_list_count(void) { return g_list_len; }
+
+int wtui_list_add(const char *text) {
+    if (g_list_len >= WTUI_LIST_MAX) return 0;
+    g_list[g_list_len] = xstrdup(text);
+    if (!g_list[g_list_len]) return 0;
+    g_list_len++;
+    return 1;
+}
+
+/* Draws height rows starting at the adjusted offset, returns that
+   offset so the caller can keep it for the next frame. */
+int wtui_list_draw(int x, int y, int w, int height, int selected, int offset) {
+    ensure_grid();
+    if (w <= 0 || height <= 0) return 0;
+    offset = wtui_scroll_offset(selected, offset, height, g_list_len);
+    int bar = g_list_len > height && w > 2;
+    int text_w = bar ? w - 1 : w;
+    for (int row = 0; row < height; row++) {
+        int idx = offset + row;
+        if (idx < g_list_len)
+            wtui_menuitem(x, y + row, text_w, g_list[idx], idx == selected);
+        else {
+            wtui_color(250, 235);
+            fill_cols(x, y + row, text_w, " ");
+            wtui_reset();
+        }
+    }
+    if (bar) {
+        int thumb = height * height / g_list_len;
+        if (thumb < 1) thumb = 1;
+        int top = (height - thumb) * offset / (g_list_len - height);
+        for (int row = 0; row < height; row++) {
+            wtui_fg(row >= top && row < top + thumb ? 250 : 238);
+            put_cell(x + w - 1, y + row,
+                     (const unsigned char *)(row >= top && row < top + thumb
+                                                 ? "█" : "░"), 3, 1);
+        }
+        wtui_reset();
+    }
+    return offset;
+}
+
+/* Single-line text input. Feed it wtui_key() values; it edits a UTF-8
+   buffer, so Backspace removes a whole character and the cursor moves
+   by characters. Returns 1 when the text or cursor changed, 2 on
+   Enter, 0 for keys it does not use. */
+#define WTUI_INPUT_MAX 1024
+static char g_input[WTUI_INPUT_MAX] = {0};
+static int g_input_len = 0;    /* bytes */
+static int g_input_cursor = 0; /* byte offset, on a character boundary */
+
+void wtui_input_clear(void) {
+    g_input[0] = '\0';
+    g_input_len = 0;
+    g_input_cursor = 0;
+}
+
+void wtui_input_set(const char *text) {
+    wtui_input_clear();
+    if (!text) return;
+    size_t n = strlen(text);
+    if (n >= sizeof g_input) n = sizeof g_input - 1;
+    memcpy(g_input, text, n);
+    g_input[n] = '\0';
+    g_input_len = (int)n;
+    g_input_cursor = (int)n;
+}
+
+const char *wtui_input_text(void) { return g_input; }
+int wtui_input_cursor(void) { return g_input_cursor; }
+
+static int input_prev_boundary(int pos) {
+    if (pos <= 0) return 0;
+    pos--;
+    while (pos > 0 && (g_input[pos] & 0xC0) == 0x80) pos--;
+    return pos;
+}
+
+static int input_next_boundary(int pos) {
+    if (pos >= g_input_len) return g_input_len;
+    pos++;
+    while (pos < g_input_len && (g_input[pos] & 0xC0) == 0x80) pos++;
+    return pos;
+}
+
+static int input_insert(const char *bytes, int n) {
+    if (g_input_len + n >= WTUI_INPUT_MAX) return 0;
+    memmove(g_input + g_input_cursor + n, g_input + g_input_cursor,
+            (size_t)(g_input_len - g_input_cursor) + 1);
+    memcpy(g_input + g_input_cursor, bytes, (size_t)n);
+    g_input_len += n;
+    g_input_cursor += n;
+    return 1;
+}
+
+int wtui_input_key(int key) {
+    switch (key) {
+        case WTUI_KEY_ENTER: return 2;
+        case WTUI_KEY_BS: {
+            if (g_input_cursor == 0) return 0;
+            int prev = input_prev_boundary(g_input_cursor);
+            memmove(g_input + prev, g_input + g_input_cursor,
+                    (size_t)(g_input_len - g_input_cursor) + 1);
+            g_input_len -= g_input_cursor - prev;
+            g_input_cursor = prev;
+            return 1;
+        }
+        case WTUI_KEY_DEL: {
+            if (g_input_cursor >= g_input_len) return 0;
+            int next = input_next_boundary(g_input_cursor);
+            memmove(g_input + g_input_cursor, g_input + next,
+                    (size_t)(g_input_len - next) + 1);
+            g_input_len -= next - g_input_cursor;
+            return 1;
+        }
+        case WTUI_KEY_LEFT:
+            if (g_input_cursor == 0) return 0;
+            g_input_cursor = input_prev_boundary(g_input_cursor);
+            return 1;
+        case WTUI_KEY_RIGHT:
+            if (g_input_cursor >= g_input_len) return 0;
+            g_input_cursor = input_next_boundary(g_input_cursor);
+            return 1;
+        case WTUI_KEY_HOME:
+            if (g_input_cursor == 0) return 0;
+            g_input_cursor = 0;
+            return 1;
+        case WTUI_KEY_END:
+            if (g_input_cursor == g_input_len) return 0;
+            g_input_cursor = g_input_len;
+            return 1;
+        case 21: /* Ctrl+U: clear the line */
+            if (!g_input_len) return 0;
+            wtui_input_clear();
+            return 1;
+        case 23: { /* Ctrl+W: delete the word before the cursor */
+            if (g_input_cursor == 0) return 0;
+            int pos = g_input_cursor;
+            while (pos > 0 && g_input[pos - 1] == ' ') pos--;
+            while (pos > 0 && g_input[pos - 1] != ' ') pos--;
+            memmove(g_input + pos, g_input + g_input_cursor,
+                    (size_t)(g_input_len - g_input_cursor) + 1);
+            g_input_len -= g_input_cursor - pos;
+            g_input_cursor = pos;
+            return 1;
+        }
+        case WTUI_KEY_PASTE: {
+            /* Paste inserts printable text, newlines become spaces. */
+            const char *paste = wtui_paste_text();
+            int changed = 0;
+            for (const char *p = paste; *p; p++) {
+                char c = (*p == '\n' || *p == '\r' || *p == '\t') ? ' ' : *p;
+                if ((unsigned char)c < 0x20) continue;
+                changed |= input_insert(&c, 1);
+            }
+            return changed;
+        }
+        default:
+            break;
+    }
+    if (key >= 32 && key < 0x110000 && !(key >= 57344 && key <= 63743)) {
+        /* A codepoint from kitty input, or one byte of a UTF-8 sequence
+           from plain input: bytes >= 0x80 accumulate until the character
+           is whole because each byte is inserted as it arrives. */
+        char bytes[4];
+        int n = 0;
+        if (key < 0x80) {
+            bytes[n++] = (char)key;
+        } else if (key < 0x800 && g_key_codepoint == key && key > 0xFF) {
+            bytes[n++] = (char)(0xC0 | (key >> 6));
+            bytes[n++] = (char)(0x80 | (key & 0x3F));
+        } else if (key <= 0xFF) {
+            bytes[n++] = (char)key; /* raw UTF-8 byte */
+        } else if (key < 0x10000) {
+            bytes[n++] = (char)(0xE0 | (key >> 12));
+            bytes[n++] = (char)(0x80 | ((key >> 6) & 0x3F));
+            bytes[n++] = (char)(0x80 | (key & 0x3F));
+        } else {
+            bytes[n++] = (char)(0xF0 | (key >> 18));
+            bytes[n++] = (char)(0x80 | ((key >> 12) & 0x3F));
+            bytes[n++] = (char)(0x80 | ((key >> 6) & 0x3F));
+            bytes[n++] = (char)(0x80 | (key & 0x3F));
+        }
+        if (g_key_modifiers & 6) return 0; /* alt/ctrl combos are not text */
+        return input_insert(bytes, n);
+    }
+    return 0;
+}
+
+/* Draw the field in w cells, scrolling so the cursor stays visible.
+   A focused field also places the terminal cursor. */
+void wtui_input_draw(int x, int y, int w, int focused) {
+    ensure_grid();
+    if (w <= 0) return;
+    if (focused) wtui_color(15, 25);
+    else wtui_color(250, 235);
+    fill_cols(x, y, w, " ");
+    /* Column of the cursor and the first visible byte. */
+    char before[WTUI_INPUT_MAX];
+    memcpy(before, g_input, (size_t)g_input_cursor);
+    before[g_input_cursor] = '\0';
+    int cursor_col = wtui_strwidth(before);
+    int start_col = 0;
+    int start_byte = 0;
+    if (cursor_col >= w) {
+        start_col = cursor_col - w + 1;
+        int col = 0;
+        while (start_byte < g_input_len && col < start_col) {
+            int next = input_next_boundary(start_byte);
+            char ch[8];
+            int n = next - start_byte;
+            if (n > 7) n = 7;
+            memcpy(ch, g_input + start_byte, (size_t)n);
+            ch[n] = '\0';
+            col += wtui_strwidth(ch);
+            start_byte = next;
+        }
+        start_col = col;
+    }
+    draw_text(x, y, g_input + start_byte, w);
+    wtui_reset();
+    if (focused) wtui_cursor(x + cursor_col - start_col, y);
+}
+
+/* Table: rows of cells, column widths follow the widest cell and
+   shrink proportionally when the table is wider than w. */
+#define WTUI_TABLE_ROWS 256
+#define WTUI_TABLE_COLS 16
+static char *g_table[WTUI_TABLE_ROWS][WTUI_TABLE_COLS];
+static int g_table_rows = 0;
+static int g_table_cols = 0;
+
+void wtui_table_clear(void) {
+    for (int r = 0; r < g_table_rows; r++)
+        for (int c = 0; c < WTUI_TABLE_COLS; c++) {
+            free(g_table[r][c]);
+            g_table[r][c] = NULL;
+        }
+    g_table_rows = 0;
+    g_table_cols = 0;
+}
+
+int wtui_table_add_row(void) {
+    if (g_table_rows >= WTUI_TABLE_ROWS) return 0;
+    g_table_rows++;
+    return 1;
+}
+
+/* Append a cell to the last row. The first row is the header. */
+int wtui_table_add_cell(const char *text) {
+    if (g_table_rows == 0 && !wtui_table_add_row()) return 0;
+    int r = g_table_rows - 1;
+    int c = 0;
+    while (c < WTUI_TABLE_COLS && g_table[r][c]) c++;
+    if (c >= WTUI_TABLE_COLS) return 0;
+    g_table[r][c] = xstrdup(text);
+    if (!g_table[r][c]) return 0;
+    if (c + 1 > g_table_cols) g_table_cols = c + 1;
+    return 1;
+}
+
+int wtui_table_rows(void) { return g_table_rows; }
+
+/* Draw header, a rule, then body rows with scrolling. Returns the
+   adjusted scroll offset for the body. */
+int wtui_table_draw(int x, int y, int w, int height, int selected, int offset) {
+    ensure_grid();
+    if (w <= 0 || height < 2 || g_table_rows == 0 || g_table_cols == 0)
+        return 0;
+    int widths[WTUI_TABLE_COLS] = {0};
+    int total = 0;
+    for (int c = 0; c < g_table_cols; c++) {
+        for (int r = 0; r < g_table_rows; r++) {
+            if (!g_table[r][c]) continue;
+            int cw = wtui_strwidth(g_table[r][c]);
+            if (cw > widths[c]) widths[c] = cw;
+        }
+        if (widths[c] < 1) widths[c] = 1;
+        total += widths[c] + (c ? 2 : 0);
+    }
+    if (total > w) {
+        int avail = w - 2 * (g_table_cols - 1);
+        if (avail < g_table_cols) avail = g_table_cols;
+        int content = total - 2 * (g_table_cols - 1);
+        int used = 0;
+        for (int c = 0; c < g_table_cols; c++) {
+            widths[c] = widths[c] * avail / content;
+            if (widths[c] < 1) widths[c] = 1;
+            used += widths[c];
+        }
+        for (int c = 0; used > avail && c < g_table_cols; c++) {
+            int cut = used - avail;
+            if (cut > widths[c] - 1) cut = widths[c] - 1;
+            widths[c] -= cut;
+            used -= cut;
+        }
+    }
+    for (int r = 0; r < g_table_rows; r++) {
+        int row_y;
+        if (r == 0) row_y = y;
+        else {
+            int body_h = height - 2;
+            offset = wtui_scroll_offset(selected, offset, body_h,
+                                        g_table_rows - 1);
+            int idx = r - 1 - offset;
+            if (idx < 0 || idx >= body_h) continue;
+            row_y = y + 2 + idx;
+        }
+        int sel = r > 0 && r - 1 == selected;
+        if (sel) wtui_color(15, 25);
+        else if (r == 0) { wtui_reset(); wtui_bold(); }
+        else wtui_color(250, 235);
+        fill_cols(x, row_y, w, " ");
+        int cx = x;
+        for (int c = 0; c < g_table_cols && cx < x + w; c++) {
+            if (g_table[r][c])
+                draw_text(cx, row_y, g_table[r][c],
+                          widths[c] < x + w - cx ? widths[c] : x + w - cx);
+            cx += widths[c] + 2;
+        }
+        wtui_reset();
+    }
+    wtui_fg(244);
+    wtui_hline(x, y + 1, w);
+    wtui_reset();
+    return offset;
+}
+
+/* Tree: nodes carry a depth; collapsed nodes hide their subtree.
+   Selection counts visible rows. */
+#define WTUI_TREE_MAX 512
+typedef struct {
+    char *text;
+    int depth;
+    int expanded;
+    int has_children;
+} TreeNode;
+static TreeNode g_tree[WTUI_TREE_MAX];
+static int g_tree_len = 0;
+
+void wtui_tree_clear(void) {
+    for (int i = 0; i < g_tree_len; i++) free(g_tree[i].text);
+    g_tree_len = 0;
+}
+
+int wtui_tree_add(int depth, const char *text, int expanded, int has_children) {
+    if (g_tree_len >= WTUI_TREE_MAX || depth < 0) return 0;
+    TreeNode *node = &g_tree[g_tree_len];
+    node->text = xstrdup(text);
+    if (!node->text) return 0;
+    node->depth = depth;
+    node->expanded = expanded ? 1 : 0;
+    node->has_children = has_children ? 1 : 0;
+    g_tree_len++;
+    return 1;
+}
+
+/* Index of the visible_idx-th visible node, or -1. */
+static int tree_visible_index(int visible_idx) {
+    int visible = 0;
+    int hide_depth = -1;
+    for (int i = 0; i < g_tree_len; i++) {
+        if (hide_depth >= 0 && g_tree[i].depth > hide_depth) continue;
+        hide_depth = -1;
+        if (visible == visible_idx) return i;
+        visible++;
+        if (g_tree[i].has_children && !g_tree[i].expanded)
+            hide_depth = g_tree[i].depth;
+    }
+    return -1;
+}
+
+int wtui_tree_visible_count(void) {
+    int visible = 0;
+    int hide_depth = -1;
+    for (int i = 0; i < g_tree_len; i++) {
+        if (hide_depth >= 0 && g_tree[i].depth > hide_depth) continue;
+        hide_depth = -1;
+        visible++;
+        if (g_tree[i].has_children && !g_tree[i].expanded)
+            hide_depth = g_tree[i].depth;
+    }
+    return visible;
+}
+
+/* Toggle expansion of a visible row. Returns 1 when it had children. */
+int wtui_tree_toggle(int visible_idx) {
+    int i = tree_visible_index(visible_idx);
+    if (i < 0 || !g_tree[i].has_children) return 0;
+    g_tree[i].expanded = !g_tree[i].expanded;
+    return 1;
+}
+
+int wtui_tree_draw(int x, int y, int w, int height, int selected, int offset) {
+    ensure_grid();
+    if (w <= 0 || height <= 0) return 0;
+    int count = wtui_tree_visible_count();
+    offset = wtui_scroll_offset(selected, offset, height, count);
+    for (int row = 0; row < height; row++) {
+        int idx = tree_visible_index(offset + row);
+        if (idx < 0) {
+            wtui_color(250, 235);
+            fill_cols(x, y + row, w, " ");
+            wtui_reset();
+            continue;
+        }
+        TreeNode *node = &g_tree[idx];
+        char prefix[128];
+        int pos = 0;
+        for (int d = 0; d < node->depth && pos < 100; d++)
+            pos += snprintf(prefix + pos, sizeof prefix - (size_t)pos, "  ");
+        snprintf(prefix + pos, sizeof prefix - (size_t)pos, "%s ",
+                 node->has_children ? (node->expanded ? "▾" : "▸") : "·");
+        int sel = offset + row == selected;
+        if (sel) wtui_color(15, 25);
+        else wtui_color(250, 235);
+        fill_cols(x, y + row, w, " ");
+        int used = draw_text(x, y + row, prefix, w);
+        if (used < w) draw_text(x + used, y + row, node->text, w - used);
+        wtui_reset();
+    }
+    return offset;
+}
+
+/* Progress with fractional blocks: value of max, plus a percent label
+   after the bar when label_w leaves room. */
+void wtui_progress(int x, int y, int w, int value, int max) {
+    ensure_grid();
+    if (w <= 0) return;
+    if (max <= 0) max = 1;
+    if (value < 0) value = 0;
+    if (value > max) value = max;
+    static const char *parts[] = {" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉"};
+    long eighths = (long)w * 8 * value / max;
+    for (int i = 0; i < w; i++) {
+        long cell = eighths - (long)i * 8;
+        const char *glyph = cell >= 8 ? "█" : cell > 0 ? parts[cell] : "░";
+        put_cell(x + i, y, (const unsigned char *)glyph, 3, 1);
+    }
+}
+
+void wtui_progress_text(int x, int y, int w, int value, int max) {
+    if (w < 6) {
+        wtui_progress(x, y, w, value, max);
+        return;
+    }
+    wtui_progress(x, y, w - 5, value, max);
+    char label[16];
+    int pct = max > 0 ? (int)((long)value * 100 / max) : 0;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    snprintf(label, sizeof label, "%3d%%", pct);
+    wtui_text(x + w - 4, y, label);
+}
+
+void wtui_spinner(int x, int y, int frame) {
+    static const char *frames[] = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
+    ensure_grid();
+    int i = ((frame % 10) + 10) % 10;
+    put_cell(x, y, (const unsigned char *)frames[i], 3, 1);
+}

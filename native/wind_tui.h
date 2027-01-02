@@ -96,4 +96,30 @@ int  wtui_layout_compute(int total);
 int  wtui_layout_offset(int index);
 int  wtui_layout_size(int index);
 
+/* Widgets */
+int  wtui_scroll_offset(int selected, int offset, int height, int count);
+void wtui_list_clear(void);
+int  wtui_list_count(void);
+int  wtui_list_add(const char *text);
+int  wtui_list_draw(int x, int y, int w, int height, int selected, int offset);
+void wtui_input_clear(void);
+void wtui_input_set(const char *text);
+const char *wtui_input_text(void);
+int  wtui_input_cursor(void);
+int  wtui_input_key(int key);
+void wtui_input_draw(int x, int y, int w, int focused);
+void wtui_table_clear(void);
+int  wtui_table_add_row(void);
+int  wtui_table_add_cell(const char *text);
+int  wtui_table_rows(void);
+int  wtui_table_draw(int x, int y, int w, int height, int selected, int offset);
+void wtui_tree_clear(void);
+int  wtui_tree_add(int depth, const char *text, int expanded, int has_children);
+int  wtui_tree_visible_count(void);
+int  wtui_tree_toggle(int visible_idx);
+int  wtui_tree_draw(int x, int y, int w, int height, int selected, int offset);
+void wtui_progress(int x, int y, int w, int value, int max);
+void wtui_progress_text(int x, int y, int w, int value, int max);
+void wtui_spinner(int x, int y, int frame);
+
 #endif
