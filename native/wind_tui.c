@@ -1941,3 +1941,228 @@ void wtui_spinner(int x, int y, int frame) {
     int i = ((frame % 10) + 10) % 10;
     put_cell(x, y, (const unsigned char *)frames[i], 3, 1);
 }
+
+/* ---- terminal graphics ---------------------------------------------------
+   Images are written straight to the terminal, outside the cell grid:
+   call after wtui_present(), leave the covered cells blank in the
+   frame, and redraw the image when the frame under it changes.
+   Kitty graphics takes a PNG file. Sixel takes a PNM image (P6 binary
+   or P3 text, maxval 255) and quantizes it to a 216-color cube plus
+   grays. Both return 0 when the file cannot be read or parsed; a
+   terminal without support simply ignores the sequences. */
+
+static unsigned char *read_whole_file(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    size_t cap = 65536, n = 0;
+    unsigned char *buf = malloc(cap);
+    if (!buf) { fclose(f); return NULL; }
+    for (;;) {
+        if (n == cap) {
+            cap *= 2;
+            unsigned char *q = realloc(buf, cap);
+            if (!q) { free(buf); fclose(f); return NULL; }
+            buf = q;
+        }
+        size_t rd = fread(buf + n, 1, cap - n, f);
+        n += rd;
+        if (rd == 0) break;
+    }
+    fclose(f);
+    *len = n;
+    return buf;
+}
+
+static int write_at(int x, int y, const char *data, size_t len) {
+    char pos[32];
+    int n = snprintf(pos, sizeof pos, "\x1b[%d;%dH", y + 1, x + 1);
+    if (n <= 0 || !write_all(pos, (size_t)n)) return 0;
+    return write_all(data, len);
+}
+
+int wtui_image_kitty(int x, int y, int cols, int rows, const char *png_path) {
+    if (!png_path || cols <= 0 || rows <= 0) return 0;
+    size_t len = 0;
+    unsigned char *data = read_whole_file(png_path, &len);
+    if (!data || len < 8 || memcmp(data, "\x89PNG\r\n\x1a\n", 8) != 0) {
+        free(data);
+        return 0;
+    }
+    static const char b64[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t cap = (len + 2) / 3 * 4;
+    char *enc = malloc(cap + 1);
+    if (!enc) { free(data); return 0; }
+    size_t j = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        unsigned v = (unsigned)data[i] << 16;
+        int rem = (int)(len - i);
+        if (rem > 1) v |= (unsigned)data[i + 1] << 8;
+        if (rem > 2) v |= data[i + 2];
+        enc[j++] = b64[(v >> 18) & 63];
+        enc[j++] = b64[(v >> 12) & 63];
+        enc[j++] = rem > 1 ? b64[(v >> 6) & 63] : '=';
+        enc[j++] = rem > 2 ? b64[v & 63] : '=';
+    }
+    enc[j] = '\0';
+    free(data);
+
+    char pos[32];
+    int n = snprintf(pos, sizeof pos, "\x1b[%d;%dH", y + 1, x + 1);
+    int ok = n > 0 && write_all(pos, (size_t)n);
+    size_t sent = 0;
+    int first = 1;
+    while (ok && sent < j) {
+        size_t chunk = j - sent > 4096 ? 4096 : j - sent;
+        int more = sent + chunk < j;
+        char head[96];
+        if (first)
+            n = snprintf(head, sizeof head,
+                         "\x1b_Ga=T,f=100,c=%d,r=%d,m=%d;", cols, rows, more);
+        else
+            n = snprintf(head, sizeof head, "\x1b_Gm=%d;", more);
+        ok = n > 0 && write_all(head, (size_t)n) &&
+             write_all(enc + sent, chunk) && write_all("\x1b\\", 2);
+        sent += chunk;
+        first = 0;
+    }
+    free(enc);
+    return ok;
+}
+
+/* Next PNM token, skipping whitespace and comments. */
+static const unsigned char *pnm_token(const unsigned char *p,
+                                      const unsigned char *end,
+                                      char *out, size_t out_sz) {
+    for (;;) {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
+            p++;
+        if (p < end && *p == '#') {
+            while (p < end && *p != '\n') p++;
+            continue;
+        }
+        break;
+    }
+    size_t j = 0;
+    while (p < end && *p > ' ' && *p != '#') {
+        if (j + 1 < out_sz) out[j++] = (char)*p;
+        p++;
+    }
+    out[j] = '\0';
+    return p;
+}
+
+int wtui_image_sixel(int x, int y, const char *pnm_path) {
+    if (!pnm_path) return 0;
+    size_t len = 0;
+    unsigned char *data = read_whole_file(pnm_path, &len);
+    if (!data) return 0;
+    const unsigned char *end = data + len;
+    char tok[64];
+    const unsigned char *p = pnm_token(data, end, tok, sizeof tok);
+    int binary;
+    if (strcmp(tok, "P6") == 0) binary = 1;
+    else if (strcmp(tok, "P3") == 0) binary = 0;
+    else { free(data); return 0; }
+    p = pnm_token(p, end, tok, sizeof tok);
+    int w = atoi(tok);
+    p = pnm_token(p, end, tok, sizeof tok);
+    int h = atoi(tok);
+    p = pnm_token(p, end, tok, sizeof tok);
+    int maxval = atoi(tok);
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || maxval != 255) {
+        free(data);
+        return 0;
+    }
+    unsigned char *rgb = malloc((size_t)w * (size_t)h * 3);
+    if (!rgb) { free(data); return 0; }
+    if (binary) {
+        if (p < end && (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t'))
+            p++; /* single whitespace after maxval */
+        if ((size_t)(end - p) < (size_t)w * (size_t)h * 3) {
+            free(rgb);
+            free(data);
+            return 0;
+        }
+        memcpy(rgb, p, (size_t)w * (size_t)h * 3);
+    } else {
+        for (size_t i = 0; i < (size_t)w * (size_t)h * 3; i++) {
+            p = pnm_token(p, end, tok, sizeof tok);
+            if (!tok[0]) { free(rgb); free(data); return 0; }
+            rgb[i] = (unsigned char)atoi(tok);
+        }
+    }
+    free(data);
+
+    /* Palette: 6x6x6 cube, index = r*36+g*6+b with levels 0,51,..,255. */
+    size_t cap = (size_t)w * (size_t)h + 8192;
+    char *out = malloc(cap);
+    if (!out) { free(rgb); return 0; }
+    size_t j = 0;
+#define SIXEL_NEED(extra) do { \
+        if (j + (extra) + 64 > cap) { \
+            size_t ncap = cap * 2; \
+            while (j + (extra) + 64 > ncap) ncap *= 2; \
+            char *q = realloc(out, ncap); \
+            if (!q) { free(out); free(rgb); return 0; } \
+            out = q; cap = ncap; \
+        } \
+    } while (0)
+    j += (size_t)snprintf(out + j, cap - j, "\x1bPq\"1;1;%d;%d", w, h);
+    for (int r = 0; r < 6; r++)
+        for (int g = 0; g < 6; g++)
+            for (int b = 0; b < 6; b++)
+                j += (size_t)snprintf(out + j, cap - j, "#%d;2;%d;%d;%d",
+                                      r * 36 + g * 6 + b,
+                                      r * 20, g * 20, b * 20);
+    for (int band = 0; band * 6 < h; band++) {
+        SIXEL_NEED((size_t)w * 216 + 4096);
+        int rows = h - band * 6 > 6 ? 6 : h - band * 6;
+        for (int color = 0; color < 216; color++) {
+            int started = 0;
+            int run_char = -1, run_len = 0;
+            for (int cx = 0; cx <= w; cx++) {
+                int bits = 0;
+                if (cx < w) {
+                    for (int row = 0; row < rows; row++) {
+                        size_t at = ((size_t)(band * 6 + row) * (size_t)w +
+                                     (size_t)cx) * 3;
+                        int idx = (rgb[at] * 5 / 255) * 36 +
+                                  (rgb[at + 1] * 5 / 255) * 6 +
+                                  (rgb[at + 2] * 5 / 255);
+                        if (idx == color) bits |= 1 << row;
+                    }
+                }
+                int ch = 63 + bits;
+                if (cx < w && ch == run_char) {
+                    run_len++;
+                    continue;
+                }
+                if (run_len > 0 && (started || run_char != 63)) {
+                    if (!started) {
+                        j += (size_t)snprintf(out + j, cap - j, "#%d", color);
+                        started = 1;
+                    }
+                    if (run_len > 3)
+                        j += (size_t)snprintf(out + j, cap - j, "!%d", run_len);
+                    else
+                        for (int k = 1; k < run_len; k++) out[j++] = (char)run_char;
+                    out[j++] = (char)run_char;
+                } else if (run_len > 0 && started) {
+                    out[j++] = (char)run_char;
+                }
+                run_char = ch;
+                run_len = 1;
+            }
+            if (started) out[j++] = '$';
+        }
+        out[j++] = '-';
+    }
+    SIXEL_NEED(64);
+    j += (size_t)snprintf(out + j, cap - j, "\x1b\\");
+#undef SIXEL_NEED
+    free(rgb);
+    int ok = write_at(x, y, out, j);
+    free(out);
+    return ok;
+}

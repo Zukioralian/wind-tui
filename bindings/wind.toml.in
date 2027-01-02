@@ -87,6 +87,8 @@ functions = [
   {name="wtui_progress_text", symbol="wtui_progress_text", params=["int", "int", "int", "int", "int"], result="void", threading="main_only"},
   {name="wtui_spinner", symbol="wtui_spinner", params=["int", "int", "int"], result="void", threading="main_only"},
   {name="wtui_input_text", symbol="wtui_input_text", params=[], result="const char*", result_policy="copy_cstr", threading="main_only"},
+  {name="wtui_image_kitty", symbol="wtui_image_kitty", params=["int", "int", "int", "int", "const char*"], result="int", args=[{index=5, policy="borrow_cstr"}], threading="main_only"},
+  {name="wtui_image_sixel", symbol="wtui_image_sixel", params=["int", "int", "const char*"], result="int", args=[{index=3, policy="borrow_cstr"}], threading="main_only"},
 ]
 
 [[native.providers]]

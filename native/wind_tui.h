@@ -122,4 +122,7 @@ void wtui_progress(int x, int y, int w, int value, int max);
 void wtui_progress_text(int x, int y, int w, int value, int max);
 void wtui_spinner(int x, int y, int frame);
 
+int  wtui_image_kitty(int x, int y, int cols, int rows, const char *png_path);
+int  wtui_image_sixel(int x, int y, const char *pnm_path);
+
 #endif

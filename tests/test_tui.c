@@ -75,6 +75,21 @@ static void draw_widgets(void) {
     wtui_present();
 }
 
+static int g_img_rc = -1;
+static void draw_images(void) {
+    FILE *f = fopen("/tmp/wtui_test.ppm", "wb");
+    fputs("P6\n2 2\n255\n", f);
+    unsigned char px[12] = {255,0,0, 0,255,0, 0,0,255, 255,255,255};
+    fwrite(px, 1, 12, f);
+    fclose(f);
+    f = fopen("/tmp/wtui_test.png", "wb");
+    fwrite("\x89PNG\r\n\x1a\n12345678", 1, 16, f);
+    fclose(f);
+    g_img_rc = wtui_image_sixel(0, 0, "/tmp/wtui_test.ppm");
+    g_img_rc += wtui_image_kitty(0, 3, 10, 5, "/tmp/wtui_test.png") * 10;
+    g_img_rc += wtui_image_sixel(0, 0, "/tmp/wtui_missing.ppm") * 100;
+}
+
 static void present_only(void) {
     wtui_present();
 }
@@ -268,6 +283,13 @@ int main(void) {
     frame = capture(draw_wave);
     CHECK(strstr(frame, "\x1b[4:3m") != NULL);
     CHECK(strstr(frame, "\x1b[58;2;255;0;0m") != NULL);
+    free(frame);
+
+    frame = capture(draw_images);
+    CHECK(g_img_rc == 11);
+    CHECK(strstr(frame, "\x1bPq") != NULL);
+    CHECK(strstr(frame, "#215;2;100;100;100") != NULL);
+    CHECK(strstr(frame, "\x1b_Ga=T,f=100,c=10,r=5,m=0;") != NULL);
     free(frame);
 
     wtui_shutdown();
