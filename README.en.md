@@ -8,7 +8,7 @@ A TUI library for Wind on raw ANSI and `termios`. A frame is built into a grid o
 
 Builds for Linux x86_64 with glibc:
 
-- Wind 4.0.0 (`wind`, `wndpkg`), `bubblewrap`, `binutils`
+- Wind 4.1.0 (`wind`, `wndpkg`), `bubblewrap`, `binutils`
 - `gcc`, `make`
 
 ## Build and run
