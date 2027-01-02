@@ -8,7 +8,7 @@ TUI-библиотека для языка Wind на raw ANSI + `termios`. Ка�
 
 Сборка для Linux x86_64 с glibc:
 
-- Wind 4.0.0 (`wind`, `wndpkg`), `bubblewrap`, `binutils`
+- Wind 4.1.0 (`wind`, `wndpkg`), `bubblewrap`, `binutils`
 - `gcc`, `make`
 
 ## Сборка и запуск
