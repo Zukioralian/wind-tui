@@ -885,6 +885,8 @@ static int parse_escape(void) {
         if (cp == 13) return WTUI_KEY_ENTER;
         if (cp == 9) return WTUI_KEY_TAB;
         if (cp == 127) return WTUI_KEY_BS;
+        /* Functional keys live in the private use area 57344..63743. */
+        if (cp >= 57344 && cp <= 63743) return WTUI_KEY_KITTY_BASE + cp;
         if (cp >= 32 && cp < 0x110000) return cp;
         return WTUI_KEY_KITTY_BASE + cp;
     }
