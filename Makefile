@@ -23,6 +23,7 @@ wind.lock: .build/package/wind.toml
 
 check: wind.lock
 	$(WIND) check app.wnd
+	for f in examples/*.wnd; do $(WIND) check $$f || exit 1; done
 
 tui-demo: $(wildcard *.wnd) wind.lock
 	cd .build && $(if $(findstring /,$(WIND)),$(abspath $(WIND)),$(WIND)) build ../app.wnd
