@@ -20,4 +20,5 @@ jobs:
       - name: Allow the wndpkg sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: make check WIND="$HOME/wind/bin/wind" WNDPKG="$HOME/wind/bin/wndpkg"
+      - run: make WIND="$HOME/wind/bin/wind" WNDPKG="$HOME/wind/bin/wndpkg"
       - run: make test-native
