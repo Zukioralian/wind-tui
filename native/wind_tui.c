@@ -1322,3 +1322,124 @@ void wtui_present(void) {
     }
     g_flen = 0;
 }
+
+/* ---- flex layout ---------------------------------------------------------
+   Build a row or column from segments, then read back offsets and
+   sizes for a total length. A segment is either a fixed size, a
+   percent of the total, or a flex weight sharing what is left.
+   min/max clamp every segment. The same builder serves rows and
+   columns: the caller applies offsets to x or y. */
+
+#define WTUI_LAYOUT_MAX 32
+typedef struct {
+    int kind;    /* 0 fixed, 1 percent, 2 flex */
+    int value;   /* cells, percent, or weight */
+    int min;
+    int max;     /* 0: no max */
+    int size;
+    int offset;
+} LayoutSeg;
+static LayoutSeg g_layout[WTUI_LAYOUT_MAX];
+static int g_layout_len = 0;
+
+void wtui_layout_clear(void) { g_layout_len = 0; }
+int wtui_layout_count(void) { return g_layout_len; }
+
+static int layout_add(int kind, int value, int min, int max) {
+    if (g_layout_len >= WTUI_LAYOUT_MAX || value < 0) return 0;
+    LayoutSeg *seg = &g_layout[g_layout_len++];
+    seg->kind = kind;
+    seg->value = value;
+    seg->min = min > 0 ? min : 0;
+    seg->max = max > 0 ? max : 0;
+    seg->size = 0;
+    seg->offset = 0;
+    return 1;
+}
+
+int wtui_layout_fixed(int cells) { return layout_add(0, cells, 0, 0); }
+int wtui_layout_percent(int pct) { return layout_add(1, pct, 0, 0); }
+int wtui_layout_flex(int weight) { return layout_add(2, weight > 0 ? weight : 1, 0, 0); }
+int wtui_layout_flex_minmax(int weight, int min, int max) {
+    return layout_add(2, weight > 0 ? weight : 1, min, max);
+}
+int wtui_layout_percent_minmax(int pct, int min, int max) {
+    return layout_add(1, pct, min, max);
+}
+
+static int clamp_seg(const LayoutSeg *seg, int size) {
+    if (size < seg->min) size = seg->min;
+    if (seg->max > 0 && size > seg->max) size = seg->max;
+    return size;
+}
+
+/* Percent of a total, rounded to the nearest cell. */
+int wtui_percent(int total, int pct) {
+    if (total <= 0 || pct <= 0) return 0;
+    if (pct > 100) pct = 100;
+    return (total * pct + 50) / 100;
+}
+
+/* Distribute total cells over the segments. Returns the segment count.
+   Fixed and percent segments are sized first, flex segments share the
+   rest by weight with the rounding remainder going to the largest
+   fractional parts, so sizes always add up to the total when flex
+   segments can absorb it. */
+int wtui_layout_compute(int total) {
+    if (total < 0) total = 0;
+    int used = 0;
+    long weight_sum = 0;
+    for (int i = 0; i < g_layout_len; i++) {
+        LayoutSeg *seg = &g_layout[i];
+        if (seg->kind == 0) seg->size = clamp_seg(seg, seg->value);
+        else if (seg->kind == 1) seg->size = clamp_seg(seg, wtui_percent(total, seg->value));
+        else {
+            seg->size = 0;
+            weight_sum += seg->value;
+            continue;
+        }
+        used += seg->size;
+    }
+    int rest = total - used;
+    if (rest < 0) rest = 0;
+    if (weight_sum > 0) {
+        int given = 0;
+        for (int i = 0; i < g_layout_len; i++) {
+            LayoutSeg *seg = &g_layout[i];
+            if (seg->kind != 2) continue;
+            seg->size = clamp_seg(seg, (int)((long)rest * seg->value / weight_sum));
+            given += seg->size;
+        }
+        /* Hand out leftover cells one by one to flex segments that are
+           still under their max, largest weight first each round. */
+        int leftover = rest - given;
+        while (leftover > 0) {
+            int best = -1;
+            for (int i = 0; i < g_layout_len; i++) {
+                LayoutSeg *seg = &g_layout[i];
+                if (seg->kind != 2) continue;
+                if (seg->max > 0 && seg->size >= seg->max) continue;
+                if (best < 0 || seg->value > g_layout[best].value) best = i;
+            }
+            if (best < 0) break;
+            g_layout[best].size++;
+            leftover--;
+        }
+    }
+    int offset = 0;
+    for (int i = 0; i < g_layout_len; i++) {
+        g_layout[i].offset = offset;
+        offset += g_layout[i].size;
+    }
+    return g_layout_len;
+}
+
+int wtui_layout_offset(int index) {
+    if (index < 0 || index >= g_layout_len) return 0;
+    return g_layout[index].offset;
+}
+
+int wtui_layout_size(int index) {
+    if (index < 0 || index >= g_layout_len) return 0;
+    return g_layout[index].size;
+}

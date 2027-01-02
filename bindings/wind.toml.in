@@ -52,6 +52,17 @@ functions = [
   {name="wtui_underline_wave", symbol="wtui_underline_wave", params=[], result="void", threading="main_only"},
   {name="wtui_underline_color", symbol="wtui_underline_color", params=["int"], result="void", threading="main_only"},
   {name="wtui_underline_color_rgb", symbol="wtui_underline_color_rgb", params=["int", "int", "int"], result="void", threading="main_only"},
+  {name="wtui_layout_clear", symbol="wtui_layout_clear", params=[], result="void", threading="main_only"},
+  {name="wtui_layout_count", symbol="wtui_layout_count", params=[], result="int", threading="main_only"},
+  {name="wtui_layout_fixed", symbol="wtui_layout_fixed", params=["int"], result="int", threading="main_only"},
+  {name="wtui_layout_percent", symbol="wtui_layout_percent", params=["int"], result="int", threading="main_only"},
+  {name="wtui_layout_flex", symbol="wtui_layout_flex", params=["int"], result="int", threading="main_only"},
+  {name="wtui_layout_flex_minmax", symbol="wtui_layout_flex_minmax", params=["int", "int", "int"], result="int", threading="main_only"},
+  {name="wtui_layout_percent_minmax", symbol="wtui_layout_percent_minmax", params=["int", "int", "int"], result="int", threading="main_only"},
+  {name="wtui_percent", symbol="wtui_percent", params=["int", "int"], result="int", threading="main_only"},
+  {name="wtui_layout_compute", symbol="wtui_layout_compute", params=["int"], result="int", threading="main_only"},
+  {name="wtui_layout_offset", symbol="wtui_layout_offset", params=["int"], result="int", threading="main_only"},
+  {name="wtui_layout_size", symbol="wtui_layout_size", params=["int"], result="int", threading="main_only"},
 ]
 
 [[native.providers]]

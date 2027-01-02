@@ -83,4 +83,17 @@ void wtui_menuitem(int x, int y, int w, const char *text, int selected);
 void wtui_cursor(int x, int y);
 void wtui_present(void);
 
+/* Flex layout: fixed, percent and weighted segments for rows/columns */
+void wtui_layout_clear(void);
+int  wtui_layout_count(void);
+int  wtui_layout_fixed(int cells);
+int  wtui_layout_percent(int pct);
+int  wtui_layout_flex(int weight);
+int  wtui_layout_flex_minmax(int weight, int min, int max);
+int  wtui_layout_percent_minmax(int pct, int min, int max);
+int  wtui_percent(int total, int pct);
+int  wtui_layout_compute(int total);
+int  wtui_layout_offset(int index);
+int  wtui_layout_size(int index);
+
 #endif

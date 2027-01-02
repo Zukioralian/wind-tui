@@ -78,6 +78,26 @@ int main(void) {
     CHECK(wtui_strwidth("\xe2\x9d\xa4\xef\xb8\x8f") == 2);                       /* heart + VS16 */
     CHECK(wtui_strwidth("1\xef\xb8\x8f\xe2\x83\xa3") == 2);                      /* keycap */
 
+    /* Flex layout: fixed + percent + weighted shares add up. */
+    CHECK(wtui_percent(80, 25) == 20);
+    wtui_layout_clear();
+    wtui_layout_fixed(10);
+    wtui_layout_percent(25);
+    wtui_layout_flex(1);
+    wtui_layout_flex(2);
+    CHECK(wtui_layout_compute(100) == 4);
+    CHECK(wtui_layout_size(0) == 10);
+    CHECK(wtui_layout_size(1) == 25);
+    CHECK(wtui_layout_size(2) + wtui_layout_size(3) == 65);
+    CHECK(wtui_layout_size(3) > wtui_layout_size(2));
+    CHECK(wtui_layout_offset(3) == 10 + 25 + wtui_layout_size(2));
+    wtui_layout_clear();
+    wtui_layout_flex_minmax(1, 5, 8);
+    wtui_layout_flex(1);
+    wtui_layout_compute(100);
+    CHECK(wtui_layout_size(0) == 8);
+    CHECK(wtui_layout_size(1) == 92);
+
     wtui_init();
     char *frame = capture(draw_evil);
     /* The ESC bytes from the text must not reach the terminal: the
