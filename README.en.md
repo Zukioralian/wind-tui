@@ -36,6 +36,7 @@ Native tests without the Wind toolchain and without a real terminal: `make test-
 | `wtui_key()` | Reads a key, arrows come back as `WTUI_KEY_UP` and friends |
 | `wtui_set_mouse(on)` | Turns on SGR mouse reporting. Events come back as `WTUI_KEY_MOUSE`, details in `wtui_mouse_x/y/button/pressed()` |
 | `wtui_set_bracketed_paste(on)` | Turns on bracketed paste. A paste comes back as `WTUI_KEY_PASTE`, text in `wtui_paste_text()` |
+| `wtui_set_kitty_keyboard(on)` | Turns on the kitty keyboard protocol. Modifiers of the last key are in `wtui_key_modifiers()`, the codepoint in `wtui_key_codepoint()` |
 
 `wtui_width()` and `wtui_height()` cache the value and ask again after `SIGWINCH`. The `wtui_resized()` flag is set on an actual size change, not on every signal.
 
@@ -78,6 +79,27 @@ The cursor position only goes into the output when the coordinates change. After
 ## How the output works
 
 The grid stores, for each cell, the glyph bytes, the width (1 or 2 columns), colors and attributes. On `wtui_present()` the library walks the rows, finds runs of changed cells, moves the cursor to the start of a run and prints just that run. The second column of a wide character is marked as a continuation and is not printed on its own. If the frame did not change, `wtui_present()` writes nothing to the terminal.
+
+
+### Widgets, layout and graphics
+
+A scrolling list with a scrollbar: `wtui_list_clear()`, `wtui_list_add(text)`, `wtui_list_draw(x, y, w, h, selected, offset)`. The scroll offset comes back as the return value, keep it between frames. The same math on its own: `wtui_scroll_offset(selected, offset, h, count)`.
+
+A text input: `wtui_input_set(text)`, feed `wtui_input_key(key)` with `wtui_key()` values, read `wtui_input_text()`, draw with `wtui_input_draw(x, y, w, focused)`. The cursor moves by characters, Backspace deletes a whole UTF-8 character, Ctrl+U and Ctrl+W work, bracketed paste inserts. A return of `2` means Enter.
+
+A table: `wtui_table_clear()`, `wtui_table_add_cell(text)`, `wtui_table_add_row()`, `wtui_table_draw(x, y, w, h, selected, offset)`. The first row is the header, column widths follow the widest cell and shrink proportionally when space runs out.
+
+A tree: `wtui_tree_add(depth, text, expanded, has_children)`, `wtui_tree_toggle(visible_idx)`, `wtui_tree_visible_count()`, `wtui_tree_draw(x, y, w, h, selected, offset)`. Selection counts visible rows, a collapsed node hides its subtree.
+
+Progress: `wtui_progress(x, y, w, value, max)` with fractional blocks, `wtui_progress_text(...)` adds a percent label, `wtui_spinner(x, y, frame)` spins by frame number.
+
+Layout: `wtui_layout_clear()`, then segments from `wtui_layout_fixed(cells)`, `wtui_layout_percent(pct)`, `wtui_layout_flex(weight)` and the min/max variants. `wtui_layout_compute(total)` hands out cells: fixed and percent segments first, the rest split by weight. Offsets and sizes come from `wtui_layout_offset(i)` and `wtui_layout_size(i)`. The same builder serves rows and columns.
+
+Underlines: `wtui_underline_style(style)` with 1 straight, 2 double, 3 curly wave, 4 dotted, 5 dashed. `wtui_underline_wave()` is the short form, `wtui_underline_color(idx)` and `wtui_underline_color_rgb(r, g, b)` set the color. A terminal without styled underlines shows a plain one.
+
+Graphics: `wtui_image_kitty(x, y, cols, rows, png_path)` sends a PNG through the kitty graphics protocol, `wtui_image_sixel(x, y, pnm_path)` draws a PNM image (P6 or P3) as sixel with a 6x6x6 palette. Images go straight to the terminal, outside the cell grid: call after `wtui_present()`, keep the covered cells blank, and redraw the image when the frame under it changes. A terminal without support ignores the sequences.
+
+Every function in the bindings is declared `main_only`: there is one terminal, call the library from the main thread. An example with all the widgets is in `examples/widgets.wnd`, and `make check` checks it too.
 
 > [!NOTE]
 > Experimental project. It may not work reliably.

@@ -36,6 +36,7 @@ make
 | `wtui_key()` | Читает клавишу, стрелки приходят как `WTUI_KEY_UP` и т.д. |
 | `wtui_set_mouse(on)` | Включает отчёты мыши (SGR). Событие приходит как `WTUI_KEY_MOUSE`, детали - в `wtui_mouse_x/y/button/pressed()` |
 | `wtui_set_bracketed_paste(on)` | Включает bracketed paste. Вставка приходит как `WTUI_KEY_PASTE`, текст - в `wtui_paste_text()` |
+| `wtui_set_kitty_keyboard(on)` | Включает kitty keyboard protocol. Модификаторы последней клавиши - в `wtui_key_modifiers()`, кодпоинт - в `wtui_key_codepoint()` |
 
 `wtui_width()` и `wtui_height()` кешируют значение и перезапрашивают его после `SIGWINCH`. Флаг для `wtui_resized()` выставляется при реальном изменении размера, а не на каждый сигнал.
 
@@ -78,6 +79,26 @@ int.n = wind_tui.wtui_strwidth("Настройки") // 9
 ## Как работает вывод
 
 Сетка хранит для каждой ячейки байты глифа, ширину (1 или 2 колонки), цвета и атрибуты. На `wtui_present()` библиотека идёт по строкам, находит непрерывные участки изменившихся ячеек, ставит курсор на начало участка и печатает только этот участок. Вторая колонка широкого символа помечена как продолжение и отдельно не печатается. Если кадр не менялся, `wtui_present()` не пишет в терминал ничего.
+
+### Виджеты, раскладка и графика
+
+Список с прокруткой и полосой прокрутки: `wtui_list_clear()`, `wtui_list_add(text)`, `wtui_list_draw(x, y, w, h, selected, offset)`. Возвращается сдвиг прокрутки, его стоит хранить между кадрами. Та же математика отдельно: `wtui_scroll_offset(selected, offset, h, count)`.
+
+Поле ввода: `wtui_input_set(text)`, `wtui_input_key(key)` скармливается значениями `wtui_key()`, `wtui_input_text()` и `wtui_input_draw(x, y, w, focused)`. Курсор ходит по символам, Backspace стирает целый символ UTF-8, есть Ctrl+U, Ctrl+W и вставка из bracketed paste. Возврат `2` значит Enter.
+
+Таблица: `wtui_table_clear()`, `wtui_table_add_cell(text)`, `wtui_table_add_row()`, `wtui_table_draw(x, y, w, h, selected, offset)`. Первая строка заголовок, ширина столбцов по самому широкому содержимому, при нехватке места столбцы сжимаются пропорционально.
+
+Дерево: `wtui_tree_add(depth, text, expanded, has_children)`, `wtui_tree_toggle(visible_idx)`, `wtui_tree_visible_count()`, `wtui_tree_draw(x, y, w, h, selected, offset)`. Выбор считается по видимым строкам, свёрнутый узел прячет поддерево.
+
+Прогресс: `wtui_progress(x, y, w, value, max)` с дробными блоками, `wtui_progress_text(...)` добавляет процент справа, `wtui_spinner(x, y, frame)` крутит спиннер по номеру кадра.
+
+Раскладка: `wtui_layout_clear()`, затем сегменты `wtui_layout_fixed(cells)`, `wtui_layout_percent(pct)`, `wtui_layout_flex(weight)` и варианты с min и max. `wtui_layout_compute(total)` раздаёт клетки: сначала фиксированные и проценты, остаток делится по весам. Сдвиги и размеры читаются через `wtui_layout_offset(i)` и `wtui_layout_size(i)`. Один и тот же строитель работает и для строк, и для столбцов.
+
+Подчёркивание: `wtui_underline_style(style)`, где 1 прямая линия, 2 двойная, 3 волна, 4 точки, 5 пунктир. `wtui_underline_wave()` короткая форма для волны, цвет задают `wtui_underline_color(idx)` и `wtui_underline_color_rgb(r, g, b)`. Терминал без стилей подчёркивания покажет обычную линию.
+
+Графика: `wtui_image_kitty(x, y, cols, rows, png_path)` шлёт PNG через kitty graphics protocol, `wtui_image_sixel(x, y, pnm_path)` рисует PNM (P6 или P3) в sixel с палитрой 6x6x6. Картинки идут в терминал напрямую, мимо сетки ячеек: зови после `wtui_present()`, клетки под картинкой оставляй пустыми и перерисовывай картинку, когда кадр под ней меняется. Терминал без поддержки просто проигнорирует последовательности.
+
+Все функции в биндингах объявлены `main_only`: терминал один, и звать библиотеку надо из главного потока. Пример со всеми виджетами лежит в `examples/widgets.wnd`, `make check` проверяет и его.
 
 > [!NOTE]
 > Экспериментальный проект, может работать не стабильно.
